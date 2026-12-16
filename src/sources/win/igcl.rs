@@ -39,7 +39,7 @@ const CTL_MAX_RESERVED_SIZE: usize = 108;
 const CTL_PSU_COUNT: usize = 5;
 const CTL_FAN_COUNT: usize = 5;
 
-/// Постоянный идентификатор приложения для ctlInit (ctl_application_id_t, произвольный GUID СисМон).
+/// Постоянный идентификатор приложения для ctlInit (ctl_application_id_t, произвольный GUID SysMon).
 const APP_UID: AppId = AppId { data1: 0xd041_3b88, data2: 0xe5e3, data3: 0x4230, data4: [0xab, 0xb8, 0x25, 0x53, 0xf8, 0x84, 0xa1, 0xdc] };
 
 // ctl_units_t

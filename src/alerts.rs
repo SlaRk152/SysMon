@@ -83,7 +83,7 @@ impl AlertEngine {
                 let word = if r.op == Op::Above { "выше" } else { "ниже" };
                 let f = Fired {
                     when: chrono::Local::now(),
-                    title: format!("СисМон: {}", m.label),
+                    title: format!("SysMon: {}", m.label),
                     body: format!("{} {} порога {} уже {:.0} с", m.unit.format(m.value), word, m.unit.format(r.threshold), now - since),
                     critical: m.unit == crate::model::Unit::Celsius || m.unit == crate::model::Unit::Percent,
                 };

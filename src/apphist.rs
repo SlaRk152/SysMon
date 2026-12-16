@@ -79,7 +79,7 @@ impl AppHistory {
     }
 }
 
-/// Папка для экспорта и журналов: Документы\СисМон
+/// Папка для экспорта и журналов: Документы\SysMon
 pub fn export_dir() -> PathBuf {
     let base = std::env::var_os("USERPROFILE")
         .or_else(|| std::env::var_os("HOME"))

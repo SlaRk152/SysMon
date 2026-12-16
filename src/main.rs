@@ -12,7 +12,7 @@ mod ui;
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("СисМон")
+            .with_title("SysMon")
             .with_inner_size([1240.0, 820.0])
             .with_min_inner_size([640.0, 420.0]),
         ..Default::default()

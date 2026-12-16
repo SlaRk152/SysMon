@@ -191,8 +191,8 @@ impl App {
             let sh = self.collector.state.read();
             let get = |id: &str| sh.metrics.iter().find(|m| m.id == id).map(|m| m.value);
             match (get("cpu.total"), get("mem.pct")) {
-                (Some(c), Some(m)) => format!("СисМон — CPU {c:.0}% · RAM {m:.0}%"),
-                _ => "СисМон".to_string(),
+                (Some(c), Some(m)) => format!("SysMon — CPU {c:.0}% · RAM {m:.0}%"),
+                _ => "SysMon".to_string(),
             }
         };
         self.shell.set_tooltip(&tip);
@@ -304,7 +304,7 @@ impl eframe::App for App {
                     ui.add_space(4.0);
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 0.0;
-                        ui.label(RichText::new("СисМон").size(17.0).family(theme::semibold()).color(pal.text));
+                        ui.label(RichText::new("SysMon").size(17.0).family(theme::semibold()).color(pal.text));
                         ui.label(RichText::new(format!("системный монитор · v{}", env!("CARGO_PKG_VERSION"))).size(10.5).color(pal.dim));
                     });
                 });
@@ -444,7 +444,7 @@ impl eframe::App for App {
                     }
                     if !services::is_elevated()
                         && pill(ui, &pal, "🛡 Без прав администратора", false)
-                            .on_hover_text("Без прав администратора не видны температура и мощность CPU, датчики платы и трафик по процессам.\nНажмите, чтобы перезапустить СисМон от имени администратора.")
+                            .on_hover_text("Без прав администратора не видны температура и мощность CPU, датчики платы и трафик по процессам.\nНажмите, чтобы перезапустить SysMon от имени администратора.")
                             .clicked()
                     {
                         if let Err(e) = services::relaunch_as_admin() {

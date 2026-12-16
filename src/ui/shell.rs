@@ -287,7 +287,7 @@ impl Shell {
             #[cfg(windows)]
             tray: None,
             #[cfg(windows)]
-            tooltip: "СисМон".into(),
+            tooltip: "SysMon".into(),
             menu_state: None,
         };
         #[cfg(windows)]
@@ -348,7 +348,7 @@ impl Shell {
         }
     }
 
-    /// Подсказка значка в трее, например «СисМон — CPU 23% · RAM 41%».
+    /// Подсказка значка в трее, например «SysMon — CPU 23% · RAM 41%».
     pub fn set_tooltip(&mut self, text: &str) {
         #[cfg(windows)]
         {

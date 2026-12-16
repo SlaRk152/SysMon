@@ -29,7 +29,7 @@ pub fn show(ctx: &egui::Context, ov: &OverlayHandle, state: &SharedState) {
         (g.cfg.clone(), g.last_size)
     };
     let builder = ViewportBuilder::default()
-        .with_title("СисМон — оверлей")
+        .with_title("SysMon — оверлей")
         .with_decorations(false)
         .with_transparent(true)
         .with_always_on_top()
@@ -63,7 +63,7 @@ fn draw(ui: &mut egui::Ui, ov: &OverlayHandle, state: &SharedState) {
                 ui.spacing_mut().item_spacing = Vec2::new(8.0, 2.0);
                 let items: Vec<_> = cfg.metrics.iter().filter_map(|id| sh.metrics.iter().find(|m| &m.id == id)).collect();
                 if items.is_empty() {
-                    ui.label(RichText::new("СисМон: выберите показатели").size(fs).color(text_col));
+                    ui.label(RichText::new("SysMon: выберите показатели").size(fs).color(text_col));
                     return;
                 }
                 let val_col = |m: &crate::model::Metric| if cfg.colorize { th.color(m.unit, m.value).unwrap_or(text_col) } else { text_col };

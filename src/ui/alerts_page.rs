@@ -62,8 +62,8 @@ pub fn show(ui: &mut Ui, c: &mut PanelCtx) {
                     c.st.alert_rules = crate::alerts::default_rules();
                 }
                 if ui.button("Проверить уведомление").clicked() {
-                    crate::alerts::notify_windows("СисМон", "Так выглядит уведомление о превышении порога");
-                    let f = crate::alerts::Fired { when: chrono::Local::now(), title: "СисМон: проверка".into(), body: "Так выглядит уведомление в приложении".into(), critical: false };
+                    crate::alerts::notify_windows("SysMon", "Так выглядит уведомление о превышении порога");
+                    let f = crate::alerts::Fired { when: chrono::Local::now(), title: "SysMon: проверка".into(), body: "Так выглядит уведомление в приложении".into(), critical: false };
                     c.ui.toasts.push((f, ui.ctx().input(|i| i.time)));
                 }
             });

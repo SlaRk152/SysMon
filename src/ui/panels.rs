@@ -664,9 +664,9 @@ fn sensors(ui: &mut Ui, c: &mut PanelCtx) {
     if !rich {
         card(ui, |ui| {
             card_header(ui, "🔥", "Как получить все датчики", "", C_TEMP);
-            ui.label("Температуры видеокарты и дисков СисМон читает сам. Для температуры и мощности процессора нужен драйвер PawnIO (его же использует LibreHardwareMonitor) и запуск от имени администратора.");
-            ui.label("• PawnIO: установите с pawnio.eu, затем перезапустите СисМон от имени администратора.");
-            ui.label("• Вентиляторы и напряжения материнской платы: запустите LibreHardwareMonitor или HWiNFO (Settings > Shared Memory Support), СисМон подхватит их сам.");
+            ui.label("Температуры видеокарты и дисков SysMon читает сам. Для температуры и мощности процессора нужен драйвер PawnIO (его же использует LibreHardwareMonitor) и запуск от имени администратора.");
+            ui.label("• PawnIO: установите с pawnio.eu, затем перезапустите SysMon от имени администратора.");
+            ui.label("• Вентиляторы и напряжения материнской платы: запустите LibreHardwareMonitor или HWiNFO (Settings > Shared Memory Support), SysMon подхватит их сам.");
             if !crate::ui::services::is_elevated() {
                 if ui.button("🛡 Перезапустить от имени администратора").clicked() {
                     if let Err(e) = crate::ui::services::relaunch_as_admin() {
