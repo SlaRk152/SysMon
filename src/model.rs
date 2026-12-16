@@ -65,6 +65,7 @@ pub struct SystemInfo {
     pub cores_logical: usize,
     pub process_count: usize,
     pub thread_count: usize,
+    pub handle_count: usize,
     pub load_avg: Option<[f64; 3]>,
     pub board: String,
     pub product: String,
@@ -445,4 +446,25 @@ impl Snapshot {
         }
         m
     }
+}
+
+/// Понятное имя показателя, которого сейчас нет в снимке (датчик не найден, нет прав).
+pub fn metric_fallback_label(id: &str) -> String {
+    let fixed = match id {
+        "cpu.total" => Some("CPU загрузка"),
+        "cpu.freq" => Some("CPU частота"),
+        "cpu.temp" => Some("CPU температура"),
+        "cpu.power" => Some("CPU мощность"),
+        "mem.pct" => Some("RAM %"),
+        "bat.pct" => Some("Батарея"),
+        _ => None,
+    };
+    if let Some(f) = fixed {
+        return f.to_string();
+    }
+    if let Some(rest) = id.strip_prefix("sensor:") {
+        // "lhm:/amdcpu/0/temperature/2" → "amdcpu/0/temperature/2"
+        return format!("Датчик {}", rest.split_once(':').map(|(_, r)| r.trim_start_matches('/')).unwrap_or(rest));
+    }
+    id.to_string()
 }

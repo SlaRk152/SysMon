@@ -103,6 +103,11 @@ impl Source for SysSource {
         si.uptime_s = System::uptime().unwrap_or(0);
         si.process_count = self.sys.processes().len();
         si.thread_count = self.sys.processes().values().filter_map(|p| p.tasks().map(|t| t.len())).sum();
+        #[cfg(windows)]
+        if let Some((threads, handles)) = win_perf_counts() {
+            si.thread_count = threads;
+            si.handle_count = handles;
+        }
         si.load_avg = System::load_average().ok().filter(|l| l.one > 0.0).map(|l| [l.one, l.five, l.fifteen]);
         snap.system = si;
 
@@ -283,4 +288,13 @@ fn set_priority(pid: u32, pr: Priority) -> String {
 #[cfg(not(windows))]
 fn set_priority(pid: u32, pr: Priority) -> String {
     format!("Смена приоритета ({pid} > {pr:?}) пока поддерживается только на Windows")
+}
+
+/// Число потоков и дескрипторов во всей системе (sysinfo на Windows потоки не отдаёт).
+#[cfg(windows)]
+fn win_perf_counts() -> Option<(usize, usize)> {
+    use windows::Win32::System::ProcessStatus::{GetPerformanceInfo, PERFORMANCE_INFORMATION};
+    let mut pi = PERFORMANCE_INFORMATION { cb: std::mem::size_of::<PERFORMANCE_INFORMATION>() as u32, ..Default::default() };
+    unsafe { GetPerformanceInfo(&mut pi, pi.cb) }.ok()?;
+    Some((pi.ThreadCount as usize, pi.HandleCount as usize))
 }

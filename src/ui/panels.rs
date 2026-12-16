@@ -334,6 +334,9 @@ fn cpu(ui: &mut Ui, c: &mut PanelCtx) {
                 stat(ui, "Ядра / потоки", &format!("{} / {}", s.system.cores_physical, s.system.cores_logical), None);
                 stat(ui, "Процессы", &s.system.process_count.to_string(), None);
                 stat(ui, "Потоки", &s.system.thread_count.to_string(), None);
+                if s.system.handle_count > 0 {
+                    stat(ui, "Дескрипторы", &s.system.handle_count.to_string(), None);
+                }
                 stat(ui, "Работает", &fmt_duration(s.system.uptime_s), None);
             });
         });
@@ -371,9 +374,12 @@ fn cpu(ui: &mut Ui, c: &mut PanelCtx) {
             })
             .collect();
         if !cpu_sensors.is_empty() {
-            ui.add_space(6.0);
-            egui::CollapsingHeader::new(format!("Датчики процессора ({})", cpu_sensors.len())).default_open(true).show(ui, |ui| {
-                sensor_grid(ui, "cpu_sensors", &cpu_sensors, c);
+            let mut cpu_sensors = cpu_sensors;
+            cpu_sensors.sort_by_key(|x| x.kind);
+            card(ui, |ui| {
+                card_header(ui, "🔥", "Датчики процессора", &cpu_sensors.len().to_string(), C_TEMP);
+                ui.add_space(4.0);
+                sensor_rows(ui, &cpu_sensors, c);
             });
         }
     });
@@ -570,36 +576,77 @@ fn network(ui: &mut Ui, c: &mut PanelCtx) {
 
 // ---------------------------------------------------------------- Датчики
 
-fn sensor_grid(ui: &mut Ui, id: &str, list: &[&Sensor], c: &mut PanelCtx) {
-    egui::Grid::new(id).num_columns(5).striped(true).spacing([14.0, 3.0]).show(ui, |ui| {
-        ui.label(RichText::new("Датчик").weak());
-        ui.label(RichText::new("Значение").weak());
-        ui.label(RichText::new("Мин").weak());
-        ui.label(RichText::new("Макс").weak());
-        ui.label(RichText::new("").weak());
-        ui.end_row();
-        for s in list {
-            let unit = s.kind.unit();
-            ui.label(&s.name);
-            let col = c.th.color(unit, s.value as f64);
-            let txt = RichText::new(unit.format(s.value as f64)).strong();
-            ui.label(match col { Some(cl) if s.kind == SensorKind::Temperature => txt.color(cl), _ => txt });
-            ui.label(opt(s.min, |v| unit.format(v as f64)));
-            ui.label(opt(s.max, |v| unit.format(v as f64)));
-            let mid = format!("sensor:{}", s.id);
-            ui.horizontal(|ui| {
-                let in_ov = c.st.overlay.metrics.contains(&mid);
-                if ui.selectable_label(in_ov, "🖵").on_hover_text("Показывать в оверлее").clicked() {
-                    toggle(&mut c.st.overlay.metrics, &mid);
-                }
-                let in_cu = c.st.custom_metrics.contains(&mid);
-                if ui.selectable_label(in_cu, "📈").on_hover_text("Добавить в «Мои графики»").clicked() {
-                    toggle(&mut c.st.custom_metrics, &mid);
-                }
-            });
-            ui.end_row();
+/// Строки датчиков одного устройства: колонки фиксированной ширины, одинаковые во всех карточках.
+fn sensor_rows(ui: &mut Ui, list: &[&Sensor], c: &mut PanelCtx) {
+    let pal = crate::ui::theme::pal(ui.ctx());
+    let col = 96.0;
+    let tools = 64.0;
+    let row_h = 24.0;
+    let mut prev: Option<SensorKind> = None;
+    for (i, s) in list.iter().enumerate() {
+        if prev != Some(s.kind) {
+            prev = Some(s.kind);
+            ui.add_space(if i == 0 { 0.0 } else { 6.0 });
+            let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 18.0), egui::Sense::hover());
+            let p = ui.painter();
+            let font = egui::FontId::proportional(11.5);
+            p.text(egui::pos2(r.left() + 8.0, r.center().y), egui::Align2::LEFT_CENTER, s.kind.label(), font.clone(), pal.accent);
+            let w = r.width();
+            for (j, h) in ["Сейчас", "Мин", "Макс"].iter().enumerate() {
+                let x = r.left() + w - tools - col * (2 - j) as f32 - 8.0;
+                p.text(egui::pos2(x, r.center().y), egui::Align2::RIGHT_CENTER, *h, font.clone(), pal.dim);
+            }
         }
-    });
+        let unit = s.kind.unit();
+        let mid = format!("sensor:{}", s.id);
+        let (lo, hi) = {
+            let e = c.ui.sensor_minmax.entry(s.id.clone()).or_insert((s.value, s.value));
+            e.0 = e.0.min(s.value);
+            e.1 = e.1.max(s.value);
+            (s.min.unwrap_or(e.0), s.max.unwrap_or(e.1))
+        };
+        let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), row_h), egui::Sense::hover());
+        let p = ui.painter().clone();
+        if resp.hovered() {
+            p.rect_filled(r, 5.0, pal.card2);
+        } else if i % 2 == 1 {
+            p.rect_filled(r, 5.0, pal.card2.gamma_multiply(0.35));
+        }
+        let w = r.width();
+        let name_w = (w - tools - col * 3.0 - 16.0).max(80.0);
+        let galley = p.layout(s.name.clone(), egui::FontId::proportional(13.0), pal.text, name_w);
+        let galley = if galley.rows.len() > 1 {
+            let mut job = egui::text::LayoutJob::simple_singleline(s.name.clone(), egui::FontId::proportional(13.0), pal.text);
+            job.wrap = egui::text::TextWrapping::truncate_at_width(name_w);
+            ui.fonts_mut(|f| f.layout_job(job))
+        } else {
+            galley
+        };
+        p.galley(egui::pos2(r.left() + 8.0, r.center().y - galley.size().y / 2.0), galley, pal.text);
+        let vcol = match c.th.color(unit, s.value as f64) {
+            Some(cl) if s.kind == SensorKind::Temperature => cl,
+            _ => pal.text,
+        };
+        let cells = [
+            (unit.format(s.value as f64), vcol, crate::ui::theme::semibold()),
+            (unit.format(lo as f64), pal.dim, egui::FontFamily::Proportional),
+            (unit.format(hi as f64), pal.dim, egui::FontFamily::Proportional),
+        ];
+        for (j, (t, cl, fam)) in cells.into_iter().enumerate() {
+            let x = r.left() + w - tools - col * (2 - j) as f32 - 8.0;
+            p.text(egui::pos2(x, r.center().y), egui::Align2::RIGHT_CENTER, t, egui::FontId::new(13.0, fam), cl);
+        }
+        let b1 = egui::Rect::from_min_size(egui::pos2(r.right() - tools + 4.0, r.top() + 1.0), Vec2::new(26.0, row_h - 2.0));
+        let b2 = b1.translate(Vec2::new(30.0, 0.0));
+        let in_ov = c.st.overlay.metrics.contains(&mid);
+        if ui.put(b1, egui::Button::selectable(in_ov, "🖵")).on_hover_text("Показывать в оверлее").clicked() {
+            toggle(&mut c.st.overlay.metrics, &mid);
+        }
+        let in_cu = c.st.custom_metrics.contains(&mid);
+        if ui.put(b2, egui::Button::selectable(in_cu, "📈")).on_hover_text("Добавить в «Мои графики»").clicked() {
+            toggle(&mut c.st.custom_metrics, &mid);
+        }
+    }
 }
 
 fn toggle(v: &mut Vec<String>, id: &str) {
@@ -661,31 +708,34 @@ fn sensors(ui: &mut Ui, c: &mut PanelCtx) {
         }
     }
     egui::ScrollArea::vertical().show(ui, |ui| {
+        ui.add_space(4.0);
         for (name, mut v) in hw {
             v.sort_by_key(|s| s.kind);
-            egui::CollapsingHeader::new(RichText::new(format!("{name}  ({})", v.len())).strong())
-                .id_salt(&name)
-                .default_open(true)
-                .show(ui, |ui| {
-                    let mut k_prev: Option<SensorKind> = None;
-                    let mut chunk: Vec<&Sensor> = Vec::new();
-                    let flush = |ui: &mut Ui, k: SensorKind, ch: &mut Vec<&Sensor>, c: &mut PanelCtx| {
-                        if ch.is_empty() { return; }
-                        ui.label(RichText::new(k.label()).italics().weak());
-                        sensor_grid(ui, &format!("{name}/{k:?}"), ch, c);
-                        ch.clear();
-                    };
-                    for s in v {
-                        if k_prev.is_some() && k_prev != Some(s.kind) {
-                            flush(ui, k_prev.unwrap(), &mut chunk, c);
-                        }
-                        k_prev = Some(s.kind);
-                        chunk.push(s);
-                    }
-                    if let Some(k) = k_prev {
-                        flush(ui, k, &mut chunk, c);
-                    }
+            let (hwname, src) = (v[0].hardware.clone(), v[0].source.clone());
+            card(ui, |ui| {
+                let pal = crate::ui::theme::pal(ui.ctx());
+                let id = ui.make_persistent_id(("sensor_hw", &name));
+                let mut open = ui.data_mut(|d| *d.get_persisted_mut_or(id, true));
+                let r = ui.horizontal(|ui| {
+                    ui.label(RichText::new(if open { "⏷" } else { "⏵" }).color(pal.dim).size(12.0));
+                    ui.label(RichText::new(&hwname).family(crate::ui::theme::semibold()).size(14.0).color(pal.text));
+                    egui::Frame::NONE.fill(pal.card2).corner_radius(8).inner_margin(egui::Margin::symmetric(7, 1)).show(ui, |ui| {
+                        ui.label(RichText::new(&src).size(11.0).color(pal.dim));
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(RichText::new(format!("{} датч.", v.len())).size(11.5).color(pal.dim));
+                    });
                 });
+                let hdr = ui.interact(r.response.rect, id.with("hdr"), egui::Sense::click());
+                if hdr.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    open = !open;
+                    ui.data_mut(|d| d.insert_persisted(id, open));
+                }
+                if open {
+                    ui.add_space(6.0);
+                    sensor_rows(ui, &v, c);
+                }
+            });
         }
     });
 }
@@ -694,24 +744,50 @@ fn sensors(ui: &mut Ui, c: &mut PanelCtx) {
 
 fn battery(ui: &mut Ui, c: &mut PanelCtx) {
     let s = &c.sh.snapshot;
-    heading(ui, "Батарея", "");
     let Some(b) = &s.battery else {
-        ui.label("Батарея не обнаружена (настольный ПК или нет данных).");
+        heading(ui, "Батарея", "");
+        card(ui, |ui| {
+            ui.label("Батарея не обнаружена (настольный ПК или нет данных).");
+        });
         return;
     };
-    graph_card(ui, "Заряд", &format!("{:.0}%", b.percent), c.sh.history.get("bat.pct"), Some(100.0), C_GPU, 110.0);
-    egui::Grid::new("bat").num_columns(2).spacing([16.0, 4.0]).show(ui, |ui| {
-        kv(ui, "Состояние", if b.charging { "заряжается" } else if b.ac_online { "от сети" } else { "от батареи" });
-        kv(ui, "Осталось", opt(b.seconds_left, fmt_duration));
-        kv(ui, "Мощность", opt(b.rate_mw, |r| format!("{:.1} W", r as f64 / 1000.0)));
-        kv(ui, "Напряжение", opt(b.voltage_mv, |v| format!("{:.2} V", v as f64 / 1000.0)));
-        kv(ui, "Проектная ёмкость", opt(b.design_capacity_mwh, |v| format!("{:.1} Wh", v as f64 / 1000.0)));
-        kv(ui, "Полная ёмкость", opt(b.full_capacity_mwh, |v| format!("{:.1} Wh", v as f64 / 1000.0)));
-        if let (Some(d), Some(f)) = (b.design_capacity_mwh, b.full_capacity_mwh) {
-            if d > 0 {
-                kv(ui, "Износ", format!("{:.1}%", (1.0 - f as f64 / d as f64) * 100.0));
+    let state = if b.charging { "заряжается" } else if b.ac_online { "от сети" } else { "от батареи" };
+    heading(ui, "Батарея", state);
+    egui::ScrollArea::vertical().show(ui, |ui| {
+        card(ui, |ui| {
+            card_header(ui, nav_icon(PanelKind::Battery), "Заряд", &format!("{:.0}%", b.percent), C_GPU);
+            sparkline(ui, c.sh.history.get("bat.pct"), Some(100.0), C_GPU, Vec2::new(ui.available_width(), 130.0));
+            ui.add_space(6.0);
+            bar(ui, b.percent / 100.0, format!("Заряд · {state}"), C_GPU);
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 26.0;
+                stat(ui, "Осталось", &opt(b.seconds_left, fmt_duration), None);
+                stat(ui, "Мощность", &opt(b.rate_mw, |r| format!("{:.1} W", r as f64 / 1000.0)), None);
+                stat(ui, "Напряжение", &opt(b.voltage_mv, |v| format!("{:.2} V", v as f64 / 1000.0)), None);
+            });
+        });
+        card(ui, |ui| {
+            card_header(ui, "♥", "Состояние батареи", "", C_GPU);
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 26.0;
+                stat(ui, "Проектная ёмкость", &opt(b.design_capacity_mwh, |v| format!("{:.1} Wh", v as f64 / 1000.0)), None);
+                stat(ui, "Полная ёмкость", &opt(b.full_capacity_mwh, |v| format!("{:.1} Wh", v as f64 / 1000.0)), None);
+                if let (Some(d), Some(f)) = (b.design_capacity_mwh, b.full_capacity_mwh) {
+                    if d > 0 {
+                        stat(ui, "Износ", &format!("{:.1}%", (1.0 - f as f64 / d as f64).max(0.0) * 100.0), None);
+                    }
+                }
+            });
+            if let (Some(d), Some(f)) = (b.design_capacity_mwh, b.full_capacity_mwh) {
+                if d > 0 {
+                    ui.add_space(6.0);
+                    let health = (f as f32 / d as f32).min(1.0);
+                    bar(ui, health, format!("Здоровье · {:.0}% от новой", health * 100.0), C_GPU);
+                }
             }
-        }
+        });
     });
 }
 
@@ -719,31 +795,41 @@ fn battery(ui: &mut Ui, c: &mut PanelCtx) {
 
 fn system(ui: &mut Ui, c: &mut PanelCtx) {
     let s = &c.sh.snapshot;
-    heading(ui, "Система", "");
-    egui::Grid::new("sys").num_columns(2).spacing([16.0, 4.0]).show(ui, |ui| {
-        kv(ui, "Компьютер", &s.system.hostname);
-        kv(ui, "ОС", &s.system.os);
-        kv(ui, "Ядро", &s.system.kernel);
-        kv(ui, "Модель", &s.system.product);
-        kv(ui, "Материнская плата", &s.system.board);
-        kv(ui, "Процессор", &s.system.cpu_brand);
-        kv(ui, "Ядер / потоков", format!("{} / {}", s.system.cores_physical, s.system.cores_logical));
-        kv(ui, "ОЗУ", fmt_bytes(s.memory.total as f64));
-        for g in &s.gpus {
-            kv(ui, "Видеокарта", &g.name);
-        }
-        kv(ui, "Время работы", fmt_duration(s.system.uptime_s));
-    });
-    ui.add_space(10.0);
-    ui.label(RichText::new("Источники данных").strong());
-    egui::Grid::new("sources").num_columns(4).striped(true).spacing([16.0, 4.0]).show(ui, |ui| {
-        for src in &s.sources {
-            ui.label(RichText::new("●").color(if src.ok { egui::Color32::from_rgb(90, 210, 110) } else { egui::Color32::GRAY }));
-            ui.label(&src.name);
-            ui.label(&src.note);
-            ui.label(RichText::new(format!("{:.0} мс", src.last_ms)).weak());
-            ui.end_row();
-        }
+    heading(ui, "Система", &s.system.product);
+    egui::ScrollArea::vertical().show(ui, |ui| {
+        card(ui, |ui| {
+            card_header(ui, "🖥", "Компьютер", &s.system.hostname, C_CPU);
+            ui.add_space(4.0);
+            egui::Grid::new("sys").num_columns(2).spacing([24.0, 6.0]).show(ui, |ui| {
+                kv(ui, "ОС", &s.system.os);
+                kv(ui, "Ядро", &s.system.kernel);
+                kv(ui, "Модель", &s.system.product);
+                kv(ui, "Материнская плата", &s.system.board);
+                kv(ui, "Процессор", &s.system.cpu_brand);
+                kv(ui, "Ядер / потоков", format!("{} / {}", s.system.cores_physical, s.system.cores_logical));
+                kv(ui, "ОЗУ", fmt_bytes(s.memory.total as f64));
+                for g in &s.gpus {
+                    kv(ui, "Видеокарта", &g.name);
+                }
+                kv(ui, "Время работы", fmt_duration(s.system.uptime_s));
+                kv(ui, "Права", if crate::ui::services::is_elevated() { "администратор" } else { "обычный пользователь" });
+            });
+        });
+        card(ui, |ui| {
+            let ok = s.sources.iter().filter(|x| x.ok).count();
+            card_header(ui, "🔌", "Источники данных", &format!("{ok} из {}", s.sources.len()), C_NET);
+            ui.add_space(4.0);
+            let pal = crate::ui::theme::pal(ui.ctx());
+            egui::Grid::new("sources").num_columns(4).striped(true).spacing([16.0, 6.0]).show(ui, |ui| {
+                for src in &s.sources {
+                    ui.label(RichText::new("●").color(if src.ok { pal.good } else { pal.faint }));
+                    ui.label(RichText::new(&src.name).color(if src.ok { pal.text } else { pal.dim }));
+                    ui.label(RichText::new(&src.note).color(pal.dim));
+                    ui.label(RichText::new(format!("{:.0} мс", src.last_ms)).weak());
+                    ui.end_row();
+                }
+            });
+        });
     });
 }
 
@@ -774,7 +860,7 @@ fn custom(ui: &mut Ui, c: &mut PanelCtx) {
                         graph_card(ui, &m.label, &m.unit.format(m.value), sh.history.get(&m.id), m.max.map(|x| x as f32), col, 70.0);
                     }
                     None => {
-                        ui.label(RichText::new(format!("{id}: нет данных")).weak());
+                        ui.label(RichText::new(format!("{}: нет данных", metric_fallback_label(&id))).weak());
                         ui.add_space(70.0);
                     }
                 })));
@@ -907,10 +993,13 @@ fn app_history(ui: &mut Ui, c: &mut PanelCtx) {
     ];
     let mut clicked = None;
     TableBuilder::new(ui)
+        .id_salt("apphist_table")
+        .auto_shrink([false, false])
         .striped(true)
         .resizable(true)
         .column(Column::initial(220.0).clip(true))
         .columns(Column::initial(95.0), 6)
+        .column(Column::remainder())
         .header(22.0, |mut h| {
             for (n, s) in cols {
                 h.col(|ui| {
@@ -920,6 +1009,7 @@ fn app_history(ui: &mut Ui, c: &mut PanelCtx) {
                     }
                 });
             }
+            h.col(|_| {});
         })
         .body(|body| {
             body.rows(20.0, list.len(), |mut row| {
@@ -935,6 +1025,7 @@ fn app_history(ui: &mut Ui, c: &mut PanelCtx) {
                 row.col(|ui| { ui.label(fmt_duration(a.gpu_seconds as u64)); });
                 row.col(|ui| { ui.label(fmt_bytes(a.peak_mem as f64)); });
                 row.col(|ui| { ui.label(a.max_instances.to_string()); });
+                row.col(|_| {});
             });
         });
     if let Some(s) = clicked {

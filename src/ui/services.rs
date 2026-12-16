@@ -421,6 +421,7 @@ fn show_impl(ui: &mut Ui, st: &mut ServicesState) {
     let details = &st.details;
 
     TableBuilder::new(ui)
+        .id_salt("services_table")
         .striped(true)
         .resizable(true)
         .sense(egui::Sense::click())

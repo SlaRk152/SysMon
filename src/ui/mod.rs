@@ -49,6 +49,8 @@ pub struct UiState {
     pub rule_filter: String,
     pub dash_edit: bool,
     pub profile_name: String,
+    /// Мин/макс датчиков за время работы (если источник их не даёт)
+    pub sensor_minmax: std::collections::HashMap<String, (f32, f32)>,
 }
 
 impl Default for UiState {
@@ -80,6 +82,7 @@ impl Default for UiState {
             rule_filter: String::new(),
             dash_edit: false,
             profile_name: String::new(),
+            sensor_minmax: Default::default(),
         }
     }
 }
@@ -435,13 +438,18 @@ impl eframe::App for App {
                         ));
                     }
                 });
-                if let Some(l) = &sh.logger {
-                    ui.label(RichText::new(format!("⏺ запись: {} строк", l.rows)).color(egui::Color32::from_rgb(255, 90, 90)))
-                        .on_hover_text(l.path.display().to_string());
-                }
                     let ov = self.settings.overlay.enabled;
                     if pill(ui, &pal, "🖵 Оверлей", ov).on_hover_text("Ctrl+Shift+O — показать/скрыть оверлей поверх всех окон").clicked() {
                         self.settings.overlay.enabled = !ov;
+                    }
+                    if !services::is_elevated()
+                        && pill(ui, &pal, "🛡 Без прав администратора", false)
+                            .on_hover_text("Без прав администратора не видны температура и мощность CPU, датчики платы и трафик по процессам.\nНажмите, чтобы перезапустить СисМон от имени администратора.")
+                            .clicked()
+                    {
+                        if let Err(e) = services::relaunch_as_admin() {
+                            self.ui.message = Some((e, ctx.input(|i| i.time)));
+                        }
                     }
                 });
             });
@@ -461,12 +469,12 @@ impl eframe::App for App {
         // Окна настроек
         if self.ui.show_settings {
             let mut open = true;
-            egui::Window::new("⛭ Настройки").open(&mut open).default_width(440.0).default_height(560.0).default_pos(ctx.content_rect().center() - Vec2::new(220.0, 280.0)).show(&ctx, |ui| settings_ui(ui, &mut self.settings, self.shell.errors()));
+            egui::Window::new("⛭ Настройки").open(&mut open).collapsible(false).default_width(440.0).default_height(560.0).default_pos(ctx.content_rect().center() - Vec2::new(220.0, 280.0)).show(&ctx, |ui| settings_ui(ui, &mut self.settings, self.shell.errors()));
             self.ui.show_settings = open;
         }
         if self.ui.show_overlay_settings {
             let mut open = true;
-            egui::Window::new("🖵 Оверлей").open(&mut open).default_width(460.0).default_height(600.0).default_pos(ctx.content_rect().center() - Vec2::new(230.0, 300.0)).show(&ctx, |ui| {
+            egui::Window::new("🖵 Оверлей").open(&mut open).collapsible(false).default_width(460.0).default_height(600.0).default_pos(ctx.content_rect().center() - Vec2::new(230.0, 300.0)).show(&ctx, |ui| {
                 overlay_settings_ui(ui, &mut self.settings, &sh.metrics, &mut self.ui.overlay_filter, &mut self.ui.profile_name);
             });
             self.ui.show_overlay_settings = open;
@@ -708,7 +716,11 @@ fn logo(ui: &mut egui::Ui, size: f32, accent: egui::Color32) {
 
 /// Пункт навигации: иконка, название, значение и мини-график справа.
 fn nav_item(ui: &mut egui::Ui, pal: &theme::Pal, k: PanelKind, selected: bool, sh: &Shared) -> egui::Response {
-    let metric = panels::nav_metric(k).and_then(|(id, max, col)| sh.metrics.iter().find(|m| m.id == id).map(|m| (m, max, col)));
+    let metric = panels::nav_metric(k).and_then(|(id, max, col)| {
+        // Без температуры CPU (нет прав / драйвера) «Датчики» показывают температуру видеокарты
+        let ids: &[&str] = if id == "cpu.temp" { &["cpu.temp", "gpu0.temp", "gpu1.temp"] } else { std::slice::from_ref(&id) };
+        ids.iter().find_map(|id| sh.metrics.iter().find(|m| m.id == *id)).map(|m| (m, max, col))
+    });
     let h = if metric.is_some() { 38.0 } else { 30.0 };
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), h), egui::Sense::click());
     let p = ui.painter();

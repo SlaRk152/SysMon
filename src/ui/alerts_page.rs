@@ -27,7 +27,7 @@ pub fn show(ui: &mut Ui, c: &mut PanelCtx) {
                 for (i, r) in c.st.alert_rules.iter_mut().enumerate() {
                     ui.checkbox(&mut r.enabled, "");
                     let cur = metrics.iter().find(|m| m.id == r.metric);
-                    let label = cur.map(|m| format!("{}  ({})", m.label, m.unit.format(m.value))).unwrap_or_else(|| format!("{} (нет данных)", r.metric));
+                    let label = cur.map(|m| format!("{}  ({})", m.label, m.unit.format(m.value))).unwrap_or_else(|| format!("{} (нет данных)", crate::model::metric_fallback_label(&r.metric)));
                     egui::ComboBox::from_id_salt(("rule_metric", i)).width(260.0).selected_text(label).height(320.0).show_ui(ui, |ui| {
                         ui.add(egui::TextEdit::singleline(&mut c.ui.rule_filter).hint_text("поиск").desired_width(240.0));
                         let f = c.ui.rule_filter.to_lowercase();

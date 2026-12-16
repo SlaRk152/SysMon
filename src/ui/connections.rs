@@ -237,6 +237,7 @@ pub fn show(ui: &mut Ui, c: &mut PanelCtx) {
     let mut new_sel: Option<u32> = None;
 
     TableBuilder::new(ui)
+        .id_salt("connections_table")
         .striped(true)
         .resizable(true)
         .sense(egui::Sense::click())

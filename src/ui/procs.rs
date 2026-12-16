@@ -140,6 +140,8 @@ pub fn show(ui: &mut Ui, c: &mut PanelCtx) {
     let ncpu = snap.system.cores_logical.max(1);
     let _ = ncpu;
     let mut table = TableBuilder::new(ui)
+        .id_salt("procs_table")
+        .auto_shrink([false, false])
         .striped(true)
         .resizable(true)
         .sense(egui::Sense::click())
@@ -159,6 +161,9 @@ pub fn show(ui: &mut Ui, c: &mut PanelCtx) {
     if pc.conns { table = table.column(Column::initial(90.0)); cols.push(("Подключения", SortBy::Conns)); }
     if pc.runtime { table = table.column(Column::initial(90.0)); cols.push(("Время", SortBy::Runtime)); }
     if pc.path { table = table.column(Column::remainder().clip(true)); cols.push(("Путь", SortBy::Name)); }
+    // Без колонки «Путь» добиваем таблицу пустой колонкой до правого края
+    let filler = !pc.path;
+    if filler { table = table.column(Column::remainder()); }
 
     let th = c.th;
     let mut clicked_sort: Option<SortBy> = None;
@@ -179,6 +184,7 @@ pub fn show(ui: &mut Ui, c: &mut PanelCtx) {
                     }
                 });
             }
+            if filler { h.col(|_| {}); }
         })
         .body(|body| {
             body.rows(20.0, rows.len(), |mut row| {
@@ -197,7 +203,7 @@ pub fn show(ui: &mut Ui, c: &mut PanelCtx) {
                         ui.label(if p.cpu > 1.0 { t.color(th.color(Unit::Percent, p.cpu as f64 * 2.0).unwrap_or_default()) } else { t });
                     });
                 }
-                if pc.mem { row.col(|ui| { ui.label(fmt_bytes(p.mem as f64)); }); }
+                if pc.mem { row.col(|ui| { if p.mem > 0 { ui.label(fmt_bytes(p.mem as f64)); } else { ui.label(RichText::new("—").weak()).on_hover_text("Нет доступа к процессу (нужны права администратора)"); } }); }
                 if pc.virt { row.col(|ui| { ui.label(fmt_bytes(p.virt_mem as f64)); }); }
                 if pc.disk {
                     row.col(|ui| {
@@ -222,6 +228,7 @@ pub fn show(ui: &mut Ui, c: &mut PanelCtx) {
                 if pc.conns { row.col(|ui| { ui.label(if p.net_conns > 0 { p.net_conns.to_string() } else { String::new() }); }); }
                 if pc.runtime { row.col(|ui| { ui.label(fmt_duration(p.run_time)); }); }
                 if pc.path { row.col(|ui| { ui.label(RichText::new(&p.exe).small()); }); }
+                if filler { row.col(|_| {}); }
 
                 let resp = row.response();
                 if resp.clicked() {

@@ -452,6 +452,7 @@ fn show_impl(ui: &mut Ui, st: &mut StartupState) {
     let busy = st.action_busy;
 
     TableBuilder::new(ui)
+        .id_salt("startup_table")
         .striped(true)
         .resizable(true)
         .sense(egui::Sense::click())
@@ -758,7 +759,11 @@ mod sys {
         let mut out = Vec::new();
         let mut errs = Vec::new();
         let dirs = search_dirs();
-        let exists = |p: &str| std::path::Path::new(p).is_file();
+        // Файлы в WindowsApps без прав администратора не читаются: «нет доступа» — значит файл есть.
+        let exists = |p: &str| match std::fs::metadata(p) {
+            Ok(m) => m.is_file(),
+            Err(e) => e.kind() == std::io::ErrorKind::PermissionDenied,
+        };
         for loc in Location::ALL {
             if let Some(key) = loc.run_key() {
                 let k = match open(loc.hive(), key, KEY_READ) {

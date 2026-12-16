@@ -362,7 +362,7 @@ pub fn selected_list(ui: &mut Ui, metrics: &[Metric], selected: &mut Vec<String>
             }
             match metrics.iter().find(|m| &m.id == id) {
                 Some(m) => ui.label(&m.label),
-                None => ui.label(egui::RichText::new(format!("{id} (нет данных)")).weak()),
+                None => ui.label(egui::RichText::new(format!("{} (нет данных)", crate::model::metric_fallback_label(id))).weak()),
             };
         });
     }
