@@ -1,0 +1,240 @@
+//! Пользовательские настройки. Сохраняются между запусками (eframe storage).
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum PanelKind {
+    Dashboard,
+    Cpu,
+    Memory,
+    Gpu,
+    Disks,
+    Network,
+    Sensors,
+    Processes,
+    Battery,
+    System,
+    Custom,
+    Services,
+    Startup,
+    Users,
+    AppHistory,
+    Connections,
+    Alerts,
+}
+
+impl PanelKind {
+    pub const ALL: [PanelKind; 17] = [
+        PanelKind::Dashboard,
+        PanelKind::Processes,
+        PanelKind::Cpu,
+        PanelKind::Memory,
+        PanelKind::Gpu,
+        PanelKind::Disks,
+        PanelKind::Network,
+        PanelKind::Sensors,
+        PanelKind::Battery,
+        PanelKind::System,
+        PanelKind::Custom,
+        PanelKind::AppHistory,
+        PanelKind::Users,
+        PanelKind::Connections,
+        PanelKind::Services,
+        PanelKind::Startup,
+        PanelKind::Alerts,
+    ];
+    pub fn title(self) -> &'static str {
+        match self {
+            PanelKind::Dashboard => "Обзор",
+            PanelKind::Cpu => "Процессор",
+            PanelKind::Memory => "Память",
+            PanelKind::Gpu => "Видеокарта",
+            PanelKind::Disks => "Диски",
+            PanelKind::Network => "Сеть",
+            PanelKind::Sensors => "Датчики",
+            PanelKind::Processes => "Процессы",
+            PanelKind::Battery => "Батарея",
+            PanelKind::System => "Система",
+            PanelKind::Custom => "Мои графики",
+            PanelKind::Services => "Службы",
+            PanelKind::Startup => "Автозагрузка",
+            PanelKind::Users => "Пользователи",
+            PanelKind::AppHistory => "Журнал приложений",
+            PanelKind::Connections => "Подключения",
+            PanelKind::Alerts => "Уведомления",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Corner {
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+    Free,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OverlayStyle {
+    /// Строка за строкой: «CPU 34%»
+    List,
+    /// Одной строкой через разделитель
+    Inline,
+    /// Список с мини-графиками
+    Graphs,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OverlaySettings {
+    pub enabled: bool,
+    /// id показателей из `Snapshot::metrics`, по порядку
+    pub metrics: Vec<String>,
+    pub corner: Corner,
+    pub offset: [f32; 2],
+    /// Позиция для Corner::Free
+    pub pos: [f32; 2],
+    pub opacity: f32,
+    pub font_size: f32,
+    pub click_through: bool,
+    pub style: OverlayStyle,
+    pub text_color: [u8; 3],
+    pub colorize: bool,
+    pub show_labels: bool,
+}
+
+impl Default for OverlaySettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            metrics: vec!["cpu.total".into(), "cpu.temp".into(), "gpu0.util".into(), "gpu0.temp".into(), "mem.pct".into()],
+            corner: Corner::TopLeft,
+            offset: [12.0, 12.0],
+            pos: [100.0, 100.0],
+            opacity: 0.55,
+            font_size: 15.0,
+            click_through: true,
+            style: OverlayStyle::List,
+            text_color: [235, 235, 235],
+            colorize: true,
+            show_labels: true,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub refresh_ms: u64,
+    pub history_secs: u64,
+    /// Какие разделы показываются в навигации, по порядку
+    pub panels: Vec<(PanelKind, bool)>,
+    /// Какие разделы входят в «Обзор»
+    pub dashboard: Vec<PanelKind>,
+    pub selected: PanelKind,
+    pub theme: crate::ui::theme::Theme,
+    pub ui_scale: f32,
+    pub overlay: OverlaySettings,
+    /// Показатели, выбранные для раздела «Мои графики»
+    pub custom_metrics: Vec<String>,
+    pub proc_columns: ProcColumns,
+    pub proc_tree: bool,
+    pub alerts_enabled: bool,
+    pub alert_rules: Vec<crate::alerts::Rule>,
+    /// Колонок на «Обзоре»: 0 = авто
+    pub dashboard_cols: u8,
+    /// Сохранённые профили оверлея
+    pub overlay_profiles: Vec<OverlayProfile>,
+    pub always_on_top: bool,
+    /// Пороги подсветки: (предупреждение, критично) для % и °C
+    pub warn_pct: f32,
+    pub crit_pct: f32,
+    pub warn_temp: f32,
+    pub crit_temp: f32,
+    /// Глобальные горячие клавиши и трей
+    pub hotkeys: crate::ui::shell::HotkeySettings,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProcColumns {
+    pub pid: bool,
+    pub user: bool,
+    pub status: bool,
+    pub cpu: bool,
+    pub mem: bool,
+    pub virt: bool,
+    pub disk: bool,
+    pub gpu: bool,
+    pub gpu_mem: bool,
+    pub runtime: bool,
+    pub path: bool,
+    /// Сетевой трафик процесса (⬇+⬆)
+    pub net: bool,
+    /// Число сетевых подключений
+    pub conns: bool,
+}
+
+impl Default for ProcColumns {
+    fn default() -> Self {
+        Self { pid: true, user: true, status: false, cpu: true, mem: true, virt: false, disk: true, gpu: true, gpu_mem: false, runtime: false, path: false, net: true, conns: false }
+    }
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            refresh_ms: 1000,
+            history_secs: 120,
+            panels: PanelKind::ALL.iter().map(|p| (*p, true)).collect(),
+            dashboard: vec![PanelKind::Cpu, PanelKind::Memory, PanelKind::Gpu, PanelKind::Disks, PanelKind::Network, PanelKind::Sensors],
+            selected: PanelKind::Dashboard,
+            theme: Default::default(),
+            ui_scale: 1.0,
+            overlay: OverlaySettings::default(),
+            custom_metrics: vec!["cpu.total".into(), "mem.pct".into()],
+            proc_columns: ProcColumns::default(),
+            proc_tree: false,
+            alerts_enabled: true,
+            alert_rules: crate::alerts::default_rules(),
+            dashboard_cols: 0,
+            overlay_profiles: default_overlay_profiles(),
+            always_on_top: false,
+            warn_pct: 70.0,
+            crit_pct: 90.0,
+            warn_temp: 75.0,
+            crit_temp: 90.0,
+            hotkeys: Default::default(),
+        }
+    }
+}
+
+impl Settings {
+    /// Добавляет недостающие разделы после обновления приложения.
+    pub fn normalize(&mut self) {
+        for p in PanelKind::ALL {
+            if !self.panels.iter().any(|(k, _)| *k == p) {
+                self.panels.push((p, true));
+            }
+        }
+        self.refresh_ms = self.refresh_ms.clamp(200, 10_000);
+        self.ui_scale = self.ui_scale.clamp(0.6, 2.5);
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct OverlayProfile {
+    pub name: String,
+    pub cfg: OverlaySettings,
+}
+
+fn default_overlay_profiles() -> Vec<OverlayProfile> {
+    let base = OverlaySettings::default();
+    vec![
+        OverlayProfile { name: "Игровой".into(), cfg: OverlaySettings { metrics: vec!["cpu.total".into(), "cpu.temp".into(), "gpu0.util".into(), "gpu0.temp".into(), "gpu0.vram".into(), "mem.pct".into()], ..base.clone() } },
+        OverlayProfile { name: "Минимум (строка)".into(), cfg: OverlaySettings { metrics: vec!["cpu.total".into(), "gpu0.util".into(), "mem.pct".into()], style: OverlayStyle::Inline, corner: Corner::TopRight, ..base.clone() } },
+        OverlayProfile { name: "Температуры".into(), cfg: OverlaySettings { metrics: vec!["cpu.temp".into(), "gpu0.temp".into(), "gpu0.hotspot".into()], style: OverlayStyle::Graphs, ..base.clone() } },
+        OverlayProfile { name: "Сеть и диски".into(), cfg: OverlaySettings { metrics: vec!["net.total.rx".into(), "net.total.tx".into(), "disk.total.read".into(), "disk.total.write".into()], style: OverlayStyle::Graphs, corner: Corner::BottomRight, ..base } },
+    ]
+}

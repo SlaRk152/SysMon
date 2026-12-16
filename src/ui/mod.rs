@@ -1,0 +1,761 @@
+//! Главное окно.
+
+pub mod alerts_page;
+pub mod connections;
+pub mod overlay;
+pub mod panels;
+pub mod procs;
+pub mod services;
+pub mod shell;
+pub mod startup;
+pub mod theme;
+pub mod widgets;
+
+use crate::collector::{Collector, Command, Shared};
+use crate::settings::{Corner, OverlayStyle, PanelKind, Settings};
+use egui::{RichText, Vec2};
+use parking_lot::Mutex;
+use std::sync::Arc;
+use std::time::Duration;
+use widgets::Thresholds;
+
+/// Временное состояние интерфейса (не сохраняется).
+pub struct UiState {
+    pub proc_filter: String,
+    pub sort_by: procs::SortBy,
+    pub sort_desc: bool,
+    pub selected_pid: Option<u32>,
+    pub sensor_filter: String,
+    pub sensor_kind: Option<crate::model::SensorKind>,
+    pub custom_filter: String,
+    pub custom_edit: bool,
+    pub overlay_filter: String,
+    pub net_hide_idle: bool,
+    pub show_settings: bool,
+    pub show_overlay_settings: bool,
+    pub message: Option<(String, f64)>,
+    pub app_filter: String,
+    pub app_running_only: bool,
+    pub app_sort: panels::AppSort,
+    /// Окно «Подробности процесса»
+    pub details_pid: Option<u32>,
+    pub details_hist: (f64, std::collections::VecDeque<f32>, std::collections::VecDeque<f32>),
+    pub services: services::ServicesState,
+    pub startup: startup::StartupState,
+    pub conns: connections::ConnState,
+    pub alerts: crate::alerts::AlertEngine,
+    /// Всплывающие уведомления: (что, когда показано)
+    pub toasts: Vec<(crate::alerts::Fired, f64)>,
+    pub rule_filter: String,
+    pub dash_edit: bool,
+    pub profile_name: String,
+}
+
+impl Default for UiState {
+    fn default() -> Self {
+        Self {
+            proc_filter: String::new(),
+            sort_by: procs::SortBy::Cpu,
+            sort_desc: true,
+            selected_pid: None,
+            sensor_filter: String::new(),
+            sensor_kind: None,
+            custom_filter: String::new(),
+            custom_edit: false,
+            overlay_filter: String::new(),
+            net_hide_idle: true,
+            show_settings: false,
+            show_overlay_settings: false,
+            message: None,
+            app_filter: String::new(),
+            app_running_only: false,
+            app_sort: Default::default(),
+            details_pid: None,
+            details_hist: Default::default(),
+            services: Default::default(),
+            startup: Default::default(),
+            conns: Default::default(),
+            alerts: Default::default(),
+            toasts: Vec::new(),
+            rule_filter: String::new(),
+            dash_edit: false,
+            profile_name: String::new(),
+        }
+    }
+}
+
+pub struct PanelCtx<'a> {
+    pub sh: &'a Shared,
+    pub st: &'a mut Settings,
+    pub ui: &'a mut UiState,
+    pub cmd: &'a crossbeam_channel::Sender<Command>,
+    pub th: Thresholds,
+}
+
+pub struct App {
+    settings: Settings,
+    collector: Collector,
+    overlay: overlay::OverlayHandle,
+    ui: UiState,
+    applied_refresh: u64,
+    applied_on_top: Option<bool>,
+    shell: shell::Shell,
+    hidden_to_tray: bool,
+    /// После «Показать окно» не прячем окно снова, пока оно восстанавливается
+    no_hide_until: Option<std::time::Instant>,
+}
+
+impl App {
+    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        let mut settings: Settings = cc.storage.and_then(|s| eframe::get_value(s, eframe::APP_KEY)).unwrap_or_default();
+        settings.normalize();
+        theme::install_fonts(&cc.egui_ctx);
+        let ctx = cc.egui_ctx.clone();
+        let hist = history_len(&settings);
+        let collector = Collector::start(Duration::from_millis(settings.refresh_ms), hist, move || {
+            ctx.request_repaint();
+            ctx.request_repaint_of(overlay::id());
+        });
+        let overlay = Arc::new(Mutex::new(overlay::OverlayShared {
+            cfg: settings.overlay.clone(),
+            th: thresholds(&settings),
+            dragged_to: None,
+            last_size: Vec2::ZERO,
+            last_pos: None,
+        }));
+        let shell = shell::Shell::new(&cc.egui_ctx, &settings.hotkeys);
+        Self {
+            applied_refresh: settings.refresh_ms,
+            settings,
+            collector,
+            overlay,
+            ui: UiState::default(),
+            applied_on_top: None,
+            shell,
+            hidden_to_tray: false,
+            no_hide_until: None,
+        }
+    }
+}
+
+impl App {
+    fn handle_shell(&mut self, ctx: &egui::Context) {
+        self.shell.set_hotkeys(&self.settings.hotkeys);
+        let events = self.shell.poll();
+        for ev in &events {
+            match ev {
+                shell::ShellEvent::ToggleOverlay => self.settings.overlay.enabled ^= true,
+                shell::ShellEvent::ToggleClickThrough => self.settings.overlay.click_through ^= true,
+                shell::ShellEvent::CycleOverlayCorner => {
+                    self.settings.overlay.corner = match self.settings.overlay.corner {
+                        Corner::TopLeft => Corner::TopRight,
+                        Corner::TopRight => Corner::BottomRight,
+                        Corner::BottomRight => Corner::BottomLeft,
+                        Corner::BottomLeft | Corner::Free => Corner::TopLeft,
+                    };
+                }
+                shell::ShellEvent::ShowWindow => {
+                    self.hidden_to_tray = false;
+                    self.no_hide_until = Some(std::time::Instant::now() + Duration::from_millis(500));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                }
+                shell::ShellEvent::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            }
+        }
+        if !events.is_empty() {
+            // Настройки оверлея синхронизируются в `ui` — нужен ещё один проход.
+            ctx.request_repaint();
+            ctx.request_repaint_of(overlay::id());
+        }
+        self.shell.set_menu_state(self.settings.overlay.enabled, self.settings.overlay.click_through);
+
+        // Сворачивание в трей
+        let minimized = ctx.input(|i| i.viewport().minimized).unwrap_or(false);
+        let grace = self.no_hide_until.is_some_and(|t| std::time::Instant::now() < t);
+        if minimized && !grace && !self.hidden_to_tray && self.settings.hotkeys.minimize_to_tray && self.shell.tray_active() {
+            self.hidden_to_tray = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        } else if !minimized && self.hidden_to_tray {
+            // Окно восстановили не через нас (например, Alt+Tab)
+            self.hidden_to_tray = false;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        }
+
+        // Подсказка значка
+        let tip = {
+            let sh = self.collector.state.read();
+            let get = |id: &str| sh.metrics.iter().find(|m| m.id == id).map(|m| m.value);
+            match (get("cpu.total"), get("mem.pct")) {
+                (Some(c), Some(m)) => format!("СисМон — CPU {c:.0}% · RAM {m:.0}%"),
+                _ => "СисМон".to_string(),
+            }
+        };
+        self.shell.set_tooltip(&tip);
+    }
+}
+
+fn history_len(s: &Settings) -> usize {
+    ((s.history_secs * 1000) / s.refresh_ms.max(100)).clamp(10, 5000) as usize
+}
+
+fn thresholds(s: &Settings) -> Thresholds {
+    Thresholds { warn_pct: s.warn_pct, crit_pct: s.crit_pct, warn_temp: s.warn_temp, crit_temp: s.crit_temp }
+}
+
+impl eframe::App for App {
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        [0.0, 0.0, 0.0, 0.0]
+    }
+
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        eframe::set_value(storage, eframe::APP_KEY, &self.settings);
+    }
+
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Горячие клавиши и трей. Здесь, а не в `ui`: у скрытого окна `ui` не вызывается.
+        self.handle_shell(ctx);
+
+        // Чтобы оверлей жил, даже когда главное окно свернуто
+        // Только когда окно свернуто/скрыто: любая команда окна вызывает перерисовку,
+        // и если слать её каждый кадр, получится бесконечный цикл перерисовок.
+        let hidden = ctx.input(|i| i.viewport().minimized.unwrap_or(false) || i.viewport().visible() == Some(false));
+
+        // Уведомления по порогам (здесь, чтобы работали и при свёрнутом окне)
+        if self.settings.alerts_enabled {
+            let now = ctx.input(|i| i.time);
+            let fired = {
+                let g = self.collector.state.read();
+                self.ui.alerts.evaluate(&self.settings.alert_rules, &g.metrics, g.snapshot.t)
+            };
+            for (f, win) in fired {
+                if win {
+                    crate::alerts::notify_windows(&f.title, &f.body);
+                }
+                self.ui.toasts.push((f, now));
+            }
+        }
+        if self.settings.overlay.enabled && hidden {
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
+        }
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        self.settings.theme.apply(&ctx);
+        if (ctx.zoom_factor() - self.settings.ui_scale).abs() > 0.01 {
+            ctx.set_zoom_factor(self.settings.ui_scale);
+        }
+
+        // Применяем изменения настроек
+        if self.applied_refresh != self.settings.refresh_ms {
+            self.applied_refresh = self.settings.refresh_ms;
+            self.collector.send(Command::SetInterval(Duration::from_millis(self.settings.refresh_ms)));
+        }
+        if self.applied_on_top != Some(self.settings.always_on_top) {
+            self.applied_on_top = Some(self.settings.always_on_top);
+            ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(if self.settings.always_on_top {
+                egui::WindowLevel::AlwaysOnTop
+            } else {
+                egui::WindowLevel::Normal
+            }));
+        }
+        {
+            let mut o = self.overlay.lock();
+            if let Some(p) = o.dragged_to.take() {
+                self.settings.overlay.corner = Corner::Free;
+                self.settings.overlay.pos = p;
+            }
+            o.cfg = self.settings.overlay.clone();
+            o.th = thresholds(&self.settings);
+        }
+
+        let state = self.collector.state.clone();
+        {
+            let mut g = state.write();
+            let hl = history_len(&self.settings);
+            if g.history.cap != hl {
+                g.history.cap = hl;
+            }
+            if let Some(m) = g.last_message.take() {
+                self.ui.message = Some((m, ctx.input(|i| i.time)));
+            }
+        }
+        let sh = state.read();
+        let th = thresholds(&self.settings);
+
+        let pal = theme::pal(&ctx);
+
+        // Боковая навигация
+        egui::Panel::left("nav")
+            .resizable(false)
+            .exact_size(232.0)
+            .show_separator_line(false)
+            .frame(egui::Frame::NONE.fill(pal.side).inner_margin(egui::Margin { left: 10, right: 10, top: 14, bottom: 10 }))
+            .show(ui, |ui| {
+                // Логотип
+                ui.horizontal(|ui| {
+                    ui.add_space(6.0);
+                    logo(ui, 26.0, pal.accent);
+                    ui.add_space(4.0);
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        ui.label(RichText::new("СисМон").size(17.0).family(theme::semibold()).color(pal.text));
+                        ui.label(RichText::new(format!("системный монитор · v{}", env!("CARGO_PKG_VERSION"))).size(10.5).color(pal.dim));
+                    });
+                });
+                ui.add_space(14.0);
+                let footer_h = 92.0;
+                egui::ScrollArea::vertical()
+                    .max_height(ui.available_height() - footer_h)
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
+                    .show(ui, |ui| {
+                    for (gi, group) in panels::NAV_GROUPS.iter().enumerate() {
+                        let items: Vec<PanelKind> = self
+                            .settings
+                            .panels
+                            .iter()
+                            .filter(|(k, on)| *on && panels::nav_group(*k) == gi)
+                            .map(|(k, _)| *k)
+                            .collect();
+                        if items.is_empty() {
+                            continue;
+                        }
+                        if !group.is_empty() {
+                            ui.add_space(8.0);
+                            ui.horizontal(|ui| {
+                                ui.add_space(10.0);
+                                ui.label(RichText::new(*group).size(11.0).color(pal.dim));
+                            });
+                            ui.add_space(2.0);
+                        }
+                        for k in items {
+                            if nav_item(ui, &pal, k, self.settings.selected == k, &sh).clicked() {
+                                self.settings.selected = k;
+                            }
+                        }
+                    }
+                });
+                // Нижняя часть: оверлей и настройки
+                ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+                    if nav_button(ui, &pal, "⛭", "Настройки", self.ui.show_settings).clicked() {
+                        self.ui.show_settings = !self.ui.show_settings;
+                    }
+                    if nav_button(ui, &pal, "🖵", "Оверлей: показатели", self.ui.show_overlay_settings).clicked() {
+                        self.ui.show_overlay_settings = !self.ui.show_overlay_settings;
+                    }
+                });
+            });
+
+        // Верхняя строка: действия
+        egui::Panel::top("top")
+            .show_separator_line(false)
+            .frame(egui::Frame::NONE.fill(pal.bg).inner_margin(egui::Margin { left: 20, right: 16, top: 10, bottom: 4 }))
+            .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let t = ctx.input(|i| i.time);
+                // Живой индикатор
+                let pulse = ((t * 2.0).sin() * 0.5 + 0.5) as f32;
+                let (r, _) = ui.allocate_exact_size(Vec2::splat(10.0), egui::Sense::hover());
+                ui.painter().circle_filled(r.center(), 4.0, pal.good.gamma_multiply(0.55 + 0.45 * pulse));
+                ui.label(RichText::new(format!("{} · {}", sh.snapshot.system.hostname, sh.snapshot.system.os)).size(12.5).color(pal.dim));
+                if let Some((m, at)) = &self.ui.message {
+                    if t - at < 6.0 {
+                        ui.add_space(8.0);
+                        egui::Frame::NONE.fill(pal.warn.gamma_multiply(0.15)).corner_radius(6).inner_margin(egui::Margin::symmetric(8, 3)).show(ui, |ui| {
+                            ui.label(RichText::new(m).size(12.5).color(pal.warn));
+                        });
+                    }
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.toggle_value(&mut self.settings.always_on_top, "📌").on_hover_text("Окно поверх всех");
+                    egui::ComboBox::from_id_salt("refresh")
+                        .width(78.0)
+                        .selected_text(format!("⏱ {:.1} с", self.settings.refresh_ms as f32 / 1000.0))
+                        .show_ui(ui, |ui| {
+                            for ms in [250u64, 500, 1000, 2000, 5000] {
+                                ui.selectable_value(&mut self.settings.refresh_ms, ms, format!("{:.2} с", ms as f32 / 1000.0));
+                            }
+                        })
+                        .response
+                        .on_hover_text("Интервал обновления");
+                    if let Some(l) = &sh.logger {
+                        ui.label(RichText::new(format!("⏺ запись · {} строк", l.rows)).size(12.5).color(pal.bad))
+                            .on_hover_text(l.path.display().to_string());
+                    }
+                    ui.menu_button("💾 Экспорт", |ui| {
+                    let mut done: Option<Result<std::path::PathBuf, String>> = None;
+                    if ui.button("Все показатели сейчас в CSV").clicked() {
+                        done = Some(crate::apphist::export_metrics(&sh.metrics));
+                        ui.close();
+                    }
+                    if ui.button("Список процессов в CSV").clicked() {
+                        done = Some(crate::apphist::export_processes(&sh.snapshot));
+                        ui.close();
+                    }
+                    ui.separator();
+                    if sh.logger.is_some() {
+                        if ui.button("⏹ Остановить запись").clicked() {
+                            self.collector.send(Command::StopLog);
+                            ui.close();
+                        }
+                    } else {
+                        if ui.button("⏺ Записывать показатели оверлея и «Моих графиков»").clicked() {
+                            let mut ids = self.settings.overlay.metrics.clone();
+                            for id in &self.settings.custom_metrics {
+                                if !ids.contains(id) {
+                                    ids.push(id.clone());
+                                }
+                            }
+                            self.collector.send(Command::StartLog(ids));
+                            ui.close();
+                        }
+                        if ui.button("⏺ Записывать все показатели").clicked() {
+                            self.collector.send(Command::StartLog(Vec::new()));
+                            ui.close();
+                        }
+                    }
+                    ui.separator();
+                    if ui.button("📂 Открыть папку экспорта").clicked() {
+                        crate::apphist::reveal(&crate::apphist::export_dir());
+                        ui.close();
+                    }
+                    if let Some(r) = done {
+                        let t = ctx.input(|i| i.time);
+                        self.ui.message = Some((
+                            match r {
+                                Ok(p) => {
+                                    crate::apphist::reveal(&p);
+                                    format!("Сохранено: {}", p.display())
+                                }
+                                Err(e) => format!("Ошибка экспорта: {e}"),
+                            },
+                            t,
+                        ));
+                    }
+                });
+                if let Some(l) = &sh.logger {
+                    ui.label(RichText::new(format!("⏺ запись: {} строк", l.rows)).color(egui::Color32::from_rgb(255, 90, 90)))
+                        .on_hover_text(l.path.display().to_string());
+                }
+                    let ov = self.settings.overlay.enabled;
+                    if pill(ui, &pal, "🖵 Оверлей", ov).on_hover_text("Ctrl+Shift+O — показать/скрыть оверлей поверх всех окон").clicked() {
+                        self.settings.overlay.enabled = !ov;
+                    }
+                });
+            });
+        });
+
+        egui::CentralPanel::no_frame().show(ui, |ui| {
+            let ui = &mut *ui;
+            egui::Frame::NONE.fill(pal.bg).inner_margin(egui::Margin { left: 20, right: 16, top: 6, bottom: 12 }).show(ui, |ui| {
+            ui.set_min_size(ui.available_size());
+            let mut pc = PanelCtx { sh: &sh, st: &mut self.settings, ui: &mut self.ui, cmd: &self.collector.tx, th };
+            let sel = pc.st.selected;
+            panels::show(ui, sel, &mut pc);
+            procs::details_window(&ctx, &mut pc);
+            });
+        });
+
+        // Окна настроек
+        if self.ui.show_settings {
+            let mut open = true;
+            egui::Window::new("⛭ Настройки").open(&mut open).default_width(440.0).default_height(560.0).default_pos(ctx.content_rect().center() - Vec2::new(220.0, 280.0)).show(&ctx, |ui| settings_ui(ui, &mut self.settings, self.shell.errors()));
+            self.ui.show_settings = open;
+        }
+        if self.ui.show_overlay_settings {
+            let mut open = true;
+            egui::Window::new("🖵 Оверлей").open(&mut open).default_width(460.0).default_height(600.0).default_pos(ctx.content_rect().center() - Vec2::new(230.0, 300.0)).show(&ctx, |ui| {
+                overlay_settings_ui(ui, &mut self.settings, &sh.metrics, &mut self.ui.overlay_filter, &mut self.ui.profile_name);
+            });
+            self.ui.show_overlay_settings = open;
+        }
+        drop(sh);
+
+        if self.settings.overlay.enabled {
+            overlay::show(&ctx, &self.overlay, &state);
+        }
+        self.draw_toasts(&ctx);
+    }
+}
+
+fn settings_ui(ui: &mut egui::Ui, s: &mut Settings, shell_errors: &[String]) {
+    egui::ScrollArea::vertical().show(ui, |ui| {
+        egui::CollapsingHeader::new("Общие").default_open(true).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Интервал обновления, мс");
+                ui.add(egui::DragValue::new(&mut s.refresh_ms).range(200..=10000).speed(50));
+            });
+            ui.horizontal(|ui| {
+                ui.label("История графиков, с");
+                ui.add(egui::DragValue::new(&mut s.history_secs).range(10..=3600));
+            });
+            ui.horizontal(|ui| {
+                ui.label("Масштаб интерфейса");
+                ui.add(egui::Slider::new(&mut s.ui_scale, 0.6..=2.5));
+            });
+            ui.horizontal(|ui| {
+                ui.label("Тема");
+                egui::ComboBox::from_id_salt("theme").selected_text(s.theme.title()).show_ui(ui, |ui| {
+                    for t in theme::Theme::ALL {
+                        ui.selectable_value(&mut s.theme, t, t.title());
+                    }
+                });
+            });
+            ui.checkbox(&mut s.always_on_top, "Главное окно поверх всех");
+        });
+        egui::CollapsingHeader::new("Разделы в меню").default_open(true).show(ui, |ui| {
+            let mut mv: Option<(usize, i32)> = None;
+            let n = s.panels.len();
+            for (i, (k, on)) in s.panels.iter_mut().enumerate() {
+                ui.horizontal(|ui| {
+                    ui.checkbox(on, k.title());
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if i + 1 < n && ui.small_button("⬇").clicked() { mv = Some((i, 1)); }
+                        if i > 0 && ui.small_button("⬆").clicked() { mv = Some((i, -1)); }
+                    });
+                });
+            }
+            if let Some((i, d)) = mv {
+                s.panels.swap(i, (i as i32 + d) as usize);
+            }
+        });
+        egui::CollapsingHeader::new("Обзор").show(ui, |ui| {
+            ui.label(RichText::new("Какие блоки показывать на странице «Обзор» (в порядке выбора)").weak());
+            for k in PanelKind::ALL {
+                if k == PanelKind::Dashboard { continue; }
+                let mut on = s.dashboard.contains(&k);
+                if ui.checkbox(&mut on, k.title()).changed() {
+                    if on { s.dashboard.push(k) } else { s.dashboard.retain(|x| *x != k) }
+                }
+            }
+        });
+        egui::CollapsingHeader::new("Горячие клавиши и трей").show(ui, |ui| {
+            shell::hotkey_settings_ui(ui, &mut s.hotkeys);
+            for e in shell_errors {
+                ui.colored_label(egui::Color32::from_rgb(240, 90, 90), e);
+            }
+        });
+        egui::CollapsingHeader::new("Пороги подсветки").show(ui, |ui| {
+            egui::Grid::new("thr").num_columns(2).show(ui, |ui| {
+                ui.label("Загрузка: предупреждение, %"); ui.add(egui::DragValue::new(&mut s.warn_pct).range(0.0..=100.0)); ui.end_row();
+                ui.label("Загрузка: критично, %"); ui.add(egui::DragValue::new(&mut s.crit_pct).range(0.0..=100.0)); ui.end_row();
+                ui.label("Температура: предупреждение, °C"); ui.add(egui::DragValue::new(&mut s.warn_temp).range(0.0..=150.0)); ui.end_row();
+                ui.label("Температура: критично, °C"); ui.add(egui::DragValue::new(&mut s.crit_temp).range(0.0..=150.0)); ui.end_row();
+            });
+        });
+        ui.separator();
+        if ui.button("Сбросить все настройки").clicked() {
+            *s = Settings::default();
+        }
+    });
+}
+
+fn overlay_settings_ui(ui: &mut egui::Ui, s: &mut Settings, metrics: &[crate::model::Metric], filter: &mut String, profile_name: &mut String) {
+    // Профили
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new("Профиль:").strong());
+        let mut load: Option<usize> = None;
+        let mut del: Option<usize> = None;
+        for (i, p) in s.overlay_profiles.iter().enumerate() {
+            let same = p.cfg.metrics == s.overlay.metrics && p.cfg.style == s.overlay.style;
+            let r = ui.selectable_label(same, &p.name).on_hover_text("Клик: применить · правый клик: удалить");
+            if r.clicked() {
+                load = Some(i);
+            }
+            r.context_menu(|ui| {
+                if ui.button("🗑 Удалить профиль").clicked() {
+                    del = Some(i);
+                    ui.close();
+                }
+            });
+        }
+        if let Some(i) = load {
+            let enabled = s.overlay.enabled;
+            s.overlay = s.overlay_profiles[i].cfg.clone();
+            s.overlay.enabled = enabled;
+        }
+        if let Some(i) = del {
+            s.overlay_profiles.remove(i);
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.add(egui::TextEdit::singleline(profile_name).hint_text("имя нового профиля").desired_width(180.0));
+        if ui.add_enabled(!profile_name.trim().is_empty(), egui::Button::new("💾 Сохранить текущий")).clicked() {
+            let name = profile_name.trim().to_string();
+            let cfg = s.overlay.clone();
+            match s.overlay_profiles.iter_mut().find(|p| p.name == name) {
+                Some(p) => p.cfg = cfg,
+                None => s.overlay_profiles.push(crate::settings::OverlayProfile { name, cfg }),
+            }
+            profile_name.clear();
+        }
+    });
+    ui.separator();
+    let o = &mut s.overlay;
+    ui.checkbox(&mut o.enabled, "Показывать оверлей");
+    ui.horizontal(|ui| {
+        ui.label("Вид:");
+        ui.selectable_value(&mut o.style, OverlayStyle::List, "Список");
+        ui.selectable_value(&mut o.style, OverlayStyle::Inline, "Строка");
+        ui.selectable_value(&mut o.style, OverlayStyle::Graphs, "С графиками");
+    });
+    ui.horizontal(|ui| {
+        ui.label("Угол:");
+        ui.selectable_value(&mut o.corner, Corner::TopLeft, "↖");
+        ui.selectable_value(&mut o.corner, Corner::TopRight, "↗");
+        ui.selectable_value(&mut o.corner, Corner::BottomLeft, "↙");
+        ui.selectable_value(&mut o.corner, Corner::BottomRight, "↘");
+        ui.selectable_value(&mut o.corner, Corner::Free, "свободно");
+    });
+    egui::Grid::new("ovs").num_columns(2).show(ui, |ui| {
+        ui.label("Отступ от края");
+        ui.horizontal(|ui| {
+            ui.add(egui::DragValue::new(&mut o.offset[0]).range(0.0..=2000.0));
+            ui.add(egui::DragValue::new(&mut o.offset[1]).range(0.0..=2000.0));
+        });
+        ui.end_row();
+        ui.label("Непрозрачность фона");
+        ui.add(egui::Slider::new(&mut o.opacity, 0.0..=1.0));
+        ui.end_row();
+        ui.label("Размер шрифта");
+        ui.add(egui::Slider::new(&mut o.font_size, 9.0..=40.0));
+        ui.end_row();
+        ui.label("Цвет текста");
+        ui.color_edit_button_srgb(&mut o.text_color);
+        ui.end_row();
+    });
+    ui.checkbox(&mut o.click_through, "Сквозной для мыши (клики проходят в игру/окно под ним)")
+        .on_hover_text("Выключите, чтобы перетащить оверлей мышью");
+    ui.checkbox(&mut o.show_labels, "Подписи");
+    ui.checkbox(&mut o.colorize, "Цвет по порогам (зелёный/жёлтый/красный)");
+    ui.separator();
+    ui.label(RichText::new("Порядок показателей").strong());
+    widgets::selected_list(ui, metrics, &mut o.metrics);
+    ui.separator();
+    ui.label(RichText::new("Добавить показатели").strong());
+    widgets::metric_picker(ui, "ov_picker", metrics, &mut o.metrics, filter);
+    ui.label(RichText::new("Совет: оверлей виден поверх игр в режиме «Оконный без рамки» (borderless). В эксклюзивном полноэкранном режиме Windows его перекрывает.").small().weak());
+}
+
+impl App {
+    /// Всплывающие уведомления в правом нижнем углу, исчезают через 8 с.
+    fn draw_toasts(&mut self, ctx: &egui::Context) {
+        let now = ctx.input(|i| i.time);
+        self.ui.toasts.retain(|(_, t)| now - t < 8.0);
+        if self.ui.toasts.is_empty() {
+            return;
+        }
+        ctx.request_repaint_after(Duration::from_millis(250));
+        let pal = theme::pal(ctx);
+        let mut close: Option<usize> = None;
+        egui::Area::new(egui::Id::unique("toasts"))
+            .anchor(egui::Align2::RIGHT_BOTTOM, Vec2::new(-16.0, -16.0))
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                ui.set_width(320.0);
+                for (i, (f, t)) in self.ui.toasts.iter().enumerate().rev().take(4) {
+                    let fade = (1.0 - ((now - t - 7.0).max(0.0) as f32)).clamp(0.0, 1.0);
+                    let col = if f.critical { pal.bad } else { pal.warn };
+                    let r = egui::Frame::NONE
+                        .fill(pal.card.gamma_multiply(fade))
+                        .stroke(egui::Stroke::new(1.0, col.gamma_multiply(0.6 * fade)))
+                        .corner_radius(theme::RADIUS)
+                        .inner_margin(12)
+                        .shadow(ctx.global_style().visuals.popup_shadow)
+                        .show(ui, |ui| {
+                            ui.set_width(296.0);
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new("⚠").size(18.0).color(col));
+                                ui.vertical(|ui| {
+                                    ui.label(RichText::new(&f.title).family(theme::semibold()).color(pal.text.gamma_multiply(fade)));
+                                    ui.label(RichText::new(&f.body).size(12.5).color(pal.dim.gamma_multiply(fade)));
+                                });
+                            });
+                        })
+                        .response
+                        .interact(egui::Sense::click());
+                    if r.clicked() {
+                        close = Some(i);
+                    }
+                    ui.add_space(8.0);
+                }
+            });
+        if let Some(i) = close {
+            self.ui.toasts.remove(i);
+        }
+    }
+}
+
+/// Логотип: скруглённый квадрат со столбиками.
+fn logo(ui: &mut egui::Ui, size: f32, accent: egui::Color32) {
+    let (r, _) = ui.allocate_exact_size(Vec2::splat(size), egui::Sense::hover());
+    let p = ui.painter();
+    p.rect_filled(r, size * 0.24, accent.gamma_multiply(0.18));
+    let bars = [0.45, 0.75, 0.55, 0.9];
+    let bw = size * 0.13;
+    let gap = size * 0.07;
+    let total = bars.len() as f32 * bw + (bars.len() - 1) as f32 * gap;
+    let x0 = r.center().x - total / 2.0;
+    for (i, h) in bars.iter().enumerate() {
+        let x = x0 + i as f32 * (bw + gap);
+        let bot = r.bottom() - size * 0.2;
+        let top = bot - h * size * 0.58;
+        p.rect_filled(egui::Rect::from_min_max(egui::pos2(x, top), egui::pos2(x + bw, bot)), 2.0, accent);
+    }
+}
+
+/// Пункт навигации: иконка, название, значение и мини-график справа.
+fn nav_item(ui: &mut egui::Ui, pal: &theme::Pal, k: PanelKind, selected: bool, sh: &Shared) -> egui::Response {
+    let metric = panels::nav_metric(k).and_then(|(id, max, col)| sh.metrics.iter().find(|m| m.id == id).map(|m| (m, max, col)));
+    let h = if metric.is_some() { 38.0 } else { 30.0 };
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), h), egui::Sense::click());
+    let p = ui.painter();
+    let hovered = resp.hovered();
+    if selected || hovered {
+        p.rect_filled(rect, 6.0, if selected { pal.card2 } else { pal.card.gamma_multiply(0.7) });
+    }
+    if selected {
+        let bar = egui::Rect::from_center_size(egui::pos2(rect.left() + 2.0, rect.center().y), Vec2::new(3.0, h * 0.42));
+        p.rect_filled(bar, 1.5, pal.accent);
+    }
+    let icon_c = if selected { pal.accent } else { pal.dim };
+    p.text(egui::pos2(rect.left() + 20.0, rect.center().y), egui::Align2::CENTER_CENTER, panels::nav_icon(k), egui::FontId::proportional(15.0), icon_c);
+    let tx = rect.left() + 38.0;
+    match metric {
+        Some((m, max, col)) => {
+            p.text(egui::pos2(tx, rect.center().y - 8.0), egui::Align2::LEFT_CENTER, k.title(), egui::FontId::proportional(13.5), pal.text);
+            p.text(egui::pos2(tx, rect.center().y + 9.0), egui::Align2::LEFT_CENTER, m.unit.format(m.value), egui::FontId::proportional(11.5), col);
+            let g = egui::Rect::from_min_size(egui::pos2(rect.right() - 66.0, rect.center().y - 12.0), Vec2::new(58.0, 24.0));
+            widgets::paint_graph(ui, g, sh.history.get(&m.id), max, col, false);
+        }
+        None => {
+            p.text(egui::pos2(tx, rect.center().y), egui::Align2::LEFT_CENTER, k.title(), egui::FontId::proportional(13.5), pal.text);
+        }
+    }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Кнопка в нижней части боковой панели.
+fn nav_button(ui: &mut egui::Ui, pal: &theme::Pal, icon: &str, title: &str, active: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 34.0), egui::Sense::click());
+    let p = ui.painter();
+    if active || resp.hovered() {
+        p.rect_filled(rect, 6.0, if active { pal.card2 } else { pal.card.gamma_multiply(0.7) });
+    }
+    p.text(egui::pos2(rect.left() + 20.0, rect.center().y), egui::Align2::CENTER_CENTER, icon, egui::FontId::proportional(15.0), if active { pal.accent } else { pal.dim });
+    p.text(egui::pos2(rect.left() + 38.0, rect.center().y), egui::Align2::LEFT_CENTER, title, egui::FontId::proportional(13.5), pal.text);
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Переключатель-«таблетка»: подсвечен акцентом, когда включён.
+fn pill(ui: &mut egui::Ui, pal: &theme::Pal, text: &str, on: bool) -> egui::Response {
+    let galley = ui.painter().layout_no_wrap(text.to_string(), egui::FontId::proportional(13.0), if on { pal.bg } else { pal.text });
+    let size = galley.size() + Vec2::new(24.0, 10.0);
+    let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
+    let fill = if on { pal.accent } else if resp.hovered() { pal.card2 } else { pal.card };
+    ui.painter().rect(rect, size.y / 2.0, fill, egui::Stroke::new(1.0, if on { pal.accent } else { pal.border }), egui::StrokeKind::Inside);
+    ui.painter().galley(rect.center() - galley.size() / 2.0, galley, pal.text);
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}

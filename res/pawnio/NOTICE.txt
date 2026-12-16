@@ -1,0 +1,13 @@
+IntelMSR.bin, AMDFamily17.bin, LpcIO.bin — official signed builds of PawnIO modules
+(https://github.com/namazso/PawnIO.Modules, copies taken from LibreHardwareMonitor's
+LibreHardwareMonitorLib/Resources/PawnIo). Copyright (C) 2025 namazso.
+License: GNU LGPL-2.1-or-later. Source code: IntelMSR.p, AMDFamily17.p, LpcIO.p in the repository above.
+They are loaded into the PawnIO driver at run time; sysmon talks to PawnIO only via its IOCTL
+interface (PawnIO's GPL exception for programs that use the device IO control interface).
+To use a newer module, put <Name>.bin into a "pawnio" folder next to sysmon.exe.
+
+Super I/O support (src/sources/win/pawnio/superio/) contains logic ported from LibreHardwareMonitor
+(https://github.com/LibreHardwareMonitor/LibreHardwareMonitor, MPL-2.0): LpcIO.cs, Nct677X.cs,
+IT87XX.cs, Chip.cs, SuperIOHardware.cs, KernelDriver/PawnIo/LpcPort.cs, KernelDriver/RawSuperIoRegister.cs.
+Those source files carry MPL-2.0 headers. Fan-control, initialisation and I/O-space-unlock writes of
+the originals are not ported: sysmon only reads.
