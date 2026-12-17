@@ -1,6 +1,6 @@
 [package]
 name = "sysmon"
-version = "0.4.2"
+version = "0.5.0"
 edition = "2021"
 description = "SysMon: системный монитор для Windows"
 
@@ -14,10 +14,12 @@ parking_lot = "0.12"
 crossbeam-channel = "0.5"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 global-hotkey = "0.11"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "bmp", "gif"] }
 
 [target.'cfg(windows)'.dependencies]
 tauri-winrt-notification = "0.8"
 tray-icon = { version = "0.28", default-features = false }
+rfd = { version = "0.18", default-features = false }
 nvml-wrapper = "0.13"
 wmi = "0.18"
 windows = { version = "0.62", features = [

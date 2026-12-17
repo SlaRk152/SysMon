@@ -4,14 +4,33 @@ use crate::model::{Metric, Unit};
 use egui::{Color32, Pos2, Rect, Sense, Shape, Stroke, Ui, Vec2};
 use std::collections::VecDeque;
 
-pub const ACCENT: Color32 = Color32::from_rgb(96, 205, 255);
-pub const C_CPU: Color32 = Color32::from_rgb(76, 194, 255);
-pub const C_MEM: Color32 = Color32::from_rgb(180, 130, 255);
-pub const C_GPU: Color32 = Color32::from_rgb(108, 203, 95);
-pub const C_DISK: Color32 = Color32::from_rgb(252, 191, 73);
-pub const C_NET: Color32 = Color32::from_rgb(64, 224, 208);
-pub const C_NET2: Color32 = Color32::from_rgb(255, 122, 162);
-pub const C_TEMP: Color32 = Color32::from_rgb(255, 140, 90);
+/// Цвета графиков. В теме «Своё фото» подменяются цветами из фото.
+static SERIES: parking_lot::RwLock<Option<[Color32; 8]>> = parking_lot::RwLock::new(None);
+
+pub fn set_series(c: Option<[Color32; 8]>) {
+    *SERIES.write() = c;
+}
+
+fn series(i: usize, def: Color32) -> Color32 {
+    SERIES.read().map(|s| s[i]).unwrap_or(def)
+}
+
+#[allow(non_snake_case)]
+pub fn ACCENT() -> Color32 { series(7, Color32::from_rgb(96, 205, 255)) }
+#[allow(non_snake_case)]
+pub fn C_CPU() -> Color32 { series(0, Color32::from_rgb(76, 194, 255)) }
+#[allow(non_snake_case)]
+pub fn C_MEM() -> Color32 { series(1, Color32::from_rgb(180, 130, 255)) }
+#[allow(non_snake_case)]
+pub fn C_GPU() -> Color32 { series(2, Color32::from_rgb(108, 203, 95)) }
+#[allow(non_snake_case)]
+pub fn C_DISK() -> Color32 { series(3, Color32::from_rgb(252, 191, 73)) }
+#[allow(non_snake_case)]
+pub fn C_NET() -> Color32 { series(4, Color32::from_rgb(64, 224, 208)) }
+#[allow(non_snake_case)]
+pub fn C_NET2() -> Color32 { series(5, Color32::from_rgb(255, 122, 162)) }
+#[allow(non_snake_case)]
+pub fn C_TEMP() -> Color32 { series(6, Color32::from_rgb(255, 140, 90)) }
 
 #[derive(Clone, Copy)]
 pub struct Thresholds {
@@ -155,19 +174,58 @@ pub fn paint_graph(ui: &Ui, rect: Rect, data: Option<&VecDeque<f32>>, max: Optio
 
 /// Карточка: скруглённый фон с рамкой.
 pub fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
-    let pal = crate::ui::theme::pal(ui.ctx());
+    let r = card_impl(ui, false, add);
+    ui.add_space(crate::ui::theme::GAP - ui.spacing().item_spacing.y);
+    r
+}
+
+/// Стеклянная подложка на всё свободное место (для страниц-таблиц в теме «Своё фото»).
+pub fn glass_page<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    card_impl(ui, true, add)
+}
+
+fn card_impl<R>(ui: &mut Ui, fill_all: bool, add: impl FnOnce(&mut Ui) -> R) -> R {
+    use crate::ui::{photo, theme};
+    let pal = theme::pal(ui.ctx());
+    let view = if pal.photo { photo::view(ui.ctx()) } else { None };
+    // Под карточкой — размытое фото; место в списке фигур резервируем заранее
+    let glass_idx = view.as_ref().map(|_| ui.painter().add(Shape::Noop));
+    // Местные цвета: по участку фото, где карточка окажется (высоту прикидываем)
+    let local = view.as_ref().map(|v| {
+        let top = ui.available_rect_before_wrap();
+        let w = top.width();
+        let guess = if fill_all { top } else { Rect::from_min_size(top.min, egui::vec2(w, (w * 0.55).clamp(120.0, 260.0))) };
+        v.local_pal(pal, guess)
+    });
+    let old = local.map(|lp| theme::set_pal(ui.ctx(), lp));
+    let mut shine_idx = None;
     let r = egui::Frame::NONE
         .fill(pal.card)
         .stroke(Stroke::new(1.0, pal.border))
-        .corner_radius(crate::ui::theme::RADIUS)
-        .inner_margin(crate::ui::theme::CARD_PAD)
+        .corner_radius(theme::RADIUS)
+        .inner_margin(theme::CARD_PAD)
         .show(ui, |ui| {
+            if let Some(lp) = &local {
+                theme::tint_ui(ui, lp);
+                // Блики стекла — поверх заливки карточки, но под содержимым
+                shine_idx = Some(ui.painter().add(Shape::Noop));
+            }
+            if fill_all {
+                ui.set_min_size(ui.available_size());
+            }
             ui.set_width(ui.available_width());
             add(ui)
-        })
-        .inner;
-    ui.add_space(crate::ui::theme::GAP - ui.spacing().item_spacing.y);
-    r
+        });
+    if let Some(o) = old {
+        theme::set_pal(ui.ctx(), o);
+    }
+    if let (Some(v), Some(idx)) = (&view, glass_idx) {
+        ui.painter().set(idx, v.glass(r.response.rect, theme::RADIUS));
+        if let Some(si) = shine_idx {
+            ui.painter().set(si, v.highlights(r.response.rect, theme::RADIUS));
+        }
+    }
+    r.inner
 }
 
 /// Заголовок карточки: иконка, название слева, значение справа.

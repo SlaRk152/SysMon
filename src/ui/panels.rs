@@ -64,13 +64,13 @@ pub fn nav_icon(k: PanelKind) -> &'static str {
 /// Главный показатель раздела для мини-графика в навигации: (id, max, цвет)
 pub fn nav_metric(kind: PanelKind) -> Option<(&'static str, Option<f32>, egui::Color32)> {
     Some(match kind {
-        PanelKind::Cpu => ("cpu.total", Some(100.0), C_CPU),
-        PanelKind::Memory => ("mem.pct", Some(100.0), C_MEM),
-        PanelKind::Gpu => ("gpu0.util", Some(100.0), C_GPU),
-        PanelKind::Disks => ("disk.total.write", None, C_DISK),
-        PanelKind::Network => ("net.total.rx", None, C_NET),
-        PanelKind::Sensors => ("cpu.temp", None, C_TEMP),
-        PanelKind::Battery => ("bat.pct", Some(100.0), C_GPU),
+        PanelKind::Cpu => ("cpu.total", Some(100.0), C_CPU()),
+        PanelKind::Memory => ("mem.pct", Some(100.0), C_MEM()),
+        PanelKind::Gpu => ("gpu0.util", Some(100.0), C_GPU()),
+        PanelKind::Disks => ("disk.total.write", None, C_DISK()),
+        PanelKind::Network => ("net.total.rx", None, C_NET()),
+        PanelKind::Sensors => ("cpu.temp", None, C_TEMP()),
+        PanelKind::Battery => ("bat.pct", Some(100.0), C_GPU()),
         _ => return None,
     })
 }
@@ -122,17 +122,17 @@ fn dashboard(ui: &mut Ui, c: &mut PanelCtx) {
         let m = &s.memory;
         let mem_pct = if m.total > 0 { m.used as f32 * 100.0 / m.total as f32 } else { 0.0 };
         let mut rings: Vec<(String, f32, egui::Color32, String, String)> = vec![
-            ("Процессор".into(), s.cpu.total / 100.0, C_CPU, format!("{:.0}%", s.cpu.total), Unit::MHz.format(s.cpu.avg_freq_mhz as f64)),
-            ("Память".into(), mem_pct / 100.0, C_MEM, format!("{mem_pct:.0}%"), format!("{} / {}", fmt_bytes(m.used as f64), fmt_bytes(m.total as f64))),
+            ("Процессор".into(), s.cpu.total / 100.0, C_CPU(), format!("{:.0}%", s.cpu.total), Unit::MHz.format(s.cpu.avg_freq_mhz as f64)),
+            ("Память".into(), mem_pct / 100.0, C_MEM(), format!("{mem_pct:.0}%"), format!("{} / {}", fmt_bytes(m.used as f64), fmt_bytes(m.total as f64))),
         ];
         for (i, g) in s.gpus.iter().enumerate().take(2) {
             if let Some(u) = g.util {
                 let sub = g.temp.map(|t| format!("{t:.0}°C")).unwrap_or_else(|| g.vendor.clone());
-                rings.push((if s.gpus.len() > 1 { format!("GPU {i}") } else { "Видеокарта".into() }, u / 100.0, C_GPU, format!("{u:.0}%"), sub));
+                rings.push((if s.gpus.len() > 1 { format!("GPU {i}") } else { "Видеокарта".into() }, u / 100.0, C_GPU(), format!("{u:.0}%"), sub));
             }
         }
         if let Some(t) = s.cpu.package_temp {
-            let col = th.color(Unit::Celsius, t as f64).unwrap_or(C_TEMP);
+            let col = th.color(Unit::Celsius, t as f64).unwrap_or(C_TEMP());
             rings.push(("Темп. CPU".into(), t / 105.0, col, format!("{t:.0}°"), s.cpu.package_power.map(|p| format!("{p:.0} W")).unwrap_or_default()));
         }
         if let Some(b) = &s.battery {
@@ -140,7 +140,7 @@ fn dashboard(ui: &mut Ui, c: &mut PanelCtx) {
         }
         let (dt_used, dt_total) = s.disks.iter().filter(|d| !d.removable).fold((0u64, 0u64), |a, d| (a.0 + d.total.saturating_sub(d.available), a.1 + d.total));
         if dt_total > 0 && rings.len() < 5 {
-            rings.push(("Диски".into(), dt_used as f32 / dt_total as f32, C_DISK, format!("{:.0}%", dt_used as f64 * 100.0 / dt_total as f64), format!("{} своб.", fmt_bytes((dt_total - dt_used) as f64))));
+            rings.push(("Диски".into(), dt_used as f32 / dt_total as f32, C_DISK(), format!("{:.0}%", dt_used as f64 * 100.0 / dt_total as f64), format!("{} своб.", fmt_bytes((dt_total - dt_used) as f64))));
         }
         card(ui, |ui| {
             let n = rings.len();
@@ -162,8 +162,8 @@ fn dashboard(ui: &mut Ui, c: &mut PanelCtx) {
         for k in items {
             match k {
                 PanelKind::Cpu => its.push(Box::new(move |ui: &mut Ui| card(ui, |ui| {
-                    card_header(ui, nav_icon(PanelKind::Cpu), "Процессор", &format!("{:.0}%", s.cpu.total), C_CPU);
-                    sparkline(ui, h.get("cpu.total"), Some(100.0), C_CPU, Vec2::new(ui.available_width(), 92.0));
+                    card_header(ui, nav_icon(PanelKind::Cpu), "Процессор", &format!("{:.0}%", s.cpu.total), C_CPU());
+                    sparkline(ui, h.get("cpu.total"), Some(100.0), C_CPU(), Vec2::new(ui.available_width(), 92.0));
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
                         stat(ui, "Частота", &Unit::MHz.format(s.cpu.avg_freq_mhz as f64), None);
@@ -178,19 +178,19 @@ fn dashboard(ui: &mut Ui, c: &mut PanelCtx) {
                 PanelKind::Memory => its.push(Box::new(move |ui: &mut Ui| card(ui, |ui| {
                     let m = &s.memory;
                     let pct = if m.total > 0 { m.used as f64 * 100.0 / m.total as f64 } else { 0.0 };
-                    card_header(ui, nav_icon(PanelKind::Memory), "Память", &format!("{} / {}", fmt_bytes(m.used as f64), fmt_bytes(m.total as f64)), C_MEM);
-                    sparkline(ui, h.get("mem.pct"), Some(100.0), C_MEM, Vec2::new(ui.available_width(), 60.0));
+                    card_header(ui, nav_icon(PanelKind::Memory), "Память", &format!("{} / {}", fmt_bytes(m.used as f64), fmt_bytes(m.total as f64)), C_MEM());
+                    sparkline(ui, h.get("mem.pct"), Some(100.0), C_MEM(), Vec2::new(ui.available_width(), 60.0));
                     ui.add_space(4.0);
-                    bar(ui, pct as f32 / 100.0, format!("ОЗУ · свободно {}", fmt_bytes(m.available as f64)), C_MEM);
+                    bar(ui, pct as f32 / 100.0, format!("ОЗУ · свободно {}", fmt_bytes(m.available as f64)), C_MEM());
                     if m.swap_total > 0 {
-                        bar(ui, m.swap_used as f32 / m.swap_total as f32, format!("Подкачка · {} / {}", fmt_bytes(m.swap_used as f64), fmt_bytes(m.swap_total as f64)), C_MEM.gamma_multiply(0.7));
+                        bar(ui, m.swap_used as f32 / m.swap_total as f32, format!("Подкачка · {} / {}", fmt_bytes(m.swap_used as f64), fmt_bytes(m.swap_total as f64)), C_MEM().gamma_multiply(0.7));
                     }
                 }))),
                 PanelKind::Gpu => {
                     for (i, g) in s.gpus.iter().enumerate() {
                         its.push(Box::new(move |ui: &mut Ui| card(ui, |ui| {
-                            card_header(ui, nav_icon(PanelKind::Gpu), &g.name, &opt(g.util, |u| format!("{u:.0}%")), C_GPU);
-                            sparkline(ui, h.get(&format!("gpu{i}.util")), Some(100.0), C_GPU, Vec2::new(ui.available_width(), 60.0));
+                            card_header(ui, nav_icon(PanelKind::Gpu), &g.name, &opt(g.util, |u| format!("{u:.0}%")), C_GPU());
+                            sparkline(ui, h.get(&format!("gpu{i}.util")), Some(100.0), C_GPU(), Vec2::new(ui.available_width(), 60.0));
                             ui.add_space(4.0);
                             ui.horizontal(|ui| {
                                 stat(ui, "Темп.", &opt(g.temp, |t| format!("{t:.0}°C")), g.temp.and_then(|t| th.color(Unit::Celsius, t as f64)));
@@ -200,7 +200,7 @@ fn dashboard(ui: &mut Ui, c: &mut PanelCtx) {
                                 stat(ui, "Частота", &opt(g.core_clock_mhz, |v| format!("{v} MHz")), None);
                             });
                             if let (Some(u), Some(tt)) = (g.mem_used, g.mem_total) {
-                                bar(ui, u as f32 / tt.max(1) as f32, format!("Видеопамять · {} / {}", fmt_bytes(u as f64), fmt_bytes(tt as f64)), C_GPU);
+                                bar(ui, u as f32 / tt.max(1) as f32, format!("Видеопамять · {} / {}", fmt_bytes(u as f64), fmt_bytes(tt as f64)), C_GPU());
                             }
                         })));
                     }
@@ -208,24 +208,24 @@ fn dashboard(ui: &mut Ui, c: &mut PanelCtx) {
                 PanelKind::Network => its.push(Box::new(move |ui: &mut Ui| card(ui, |ui| {
                     let rx = mval("net.total.rx");
                     let tx = mval("net.total.tx");
-                    card_header(ui, nav_icon(PanelKind::Network), "Сеть", "", C_NET);
+                    card_header(ui, nav_icon(PanelKind::Network), "Сеть", "", C_NET());
                     ui.horizontal(|ui| {
-                        stat(ui, "⬇ Приём", &Unit::BytesPerSec.format(rx), Some(C_NET));
+                        stat(ui, "⬇ Приём", &Unit::BytesPerSec.format(rx), Some(C_NET()));
                         ui.add_space(18.0);
-                        stat(ui, "⬆ Передача", &Unit::BytesPerSec.format(tx), Some(C_NET2));
+                        stat(ui, "⬆ Передача", &Unit::BytesPerSec.format(tx), Some(C_NET2()));
                     });
                     let wdt = ui.available_width();
                     let (rect, _) = ui.allocate_exact_size(Vec2::new(wdt, 70.0), egui::Sense::hover());
                     let mx = h.get("net.total.rx").into_iter().chain(h.get("net.total.tx")).flat_map(|q| q.iter().cloned()).fold(1.0f32, f32::max) * 1.15;
-                    paint_graph(ui, rect, h.get("net.total.rx"), Some(mx), C_NET, true);
-                    paint_graph(ui, rect, h.get("net.total.tx"), Some(mx), C_NET2, false);
+                    paint_graph(ui, rect, h.get("net.total.rx"), Some(mx), C_NET(), true);
+                    paint_graph(ui, rect, h.get("net.total.tx"), Some(mx), C_NET2(), false);
                 }))),
                 PanelKind::Disks => its.push(Box::new(move |ui: &mut Ui| card(ui, |ui| {
-                    card_header(ui, nav_icon(PanelKind::Disks), "Диски", "", C_DISK);
+                    card_header(ui, nav_icon(PanelKind::Disks), "Диски", "", C_DISK());
                     ui.horizontal(|ui| {
-                        stat(ui, "Чтение", &Unit::BytesPerSec.format(mval("disk.total.read")), Some(C_DISK));
+                        stat(ui, "Чтение", &Unit::BytesPerSec.format(mval("disk.total.read")), Some(C_DISK()));
                         ui.add_space(18.0);
-                        stat(ui, "Запись", &Unit::BytesPerSec.format(mval("disk.total.write")), Some(C_NET2));
+                        stat(ui, "Запись", &Unit::BytesPerSec.format(mval("disk.total.write")), Some(C_NET2()));
                     });
                     ui.add_space(2.0);
                     for d in s.disks.iter().filter(|d| d.total > 0).take(6) {
@@ -235,11 +235,11 @@ fn dashboard(ui: &mut Ui, c: &mut PanelCtx) {
                             label += &format!(" · {t:.0}°C");
                         }
                         let frac = used as f32 / d.total as f32;
-                        bar(ui, frac, label, if frac > 0.9 { pal.bad } else { C_DISK });
+                        bar(ui, frac, label, if frac > 0.9 { pal.bad } else { C_DISK() });
                     }
                 }))),
                 PanelKind::Sensors => its.push(Box::new(move |ui: &mut Ui| card(ui, |ui| {
-                    card_header(ui, nav_icon(PanelKind::Sensors), "Температуры", "", C_TEMP);
+                    card_header(ui, nav_icon(PanelKind::Sensors), "Температуры", "", C_TEMP());
                     let mut temps: Vec<&Sensor> = s.sensors.iter().filter(|x| x.kind == SensorKind::Temperature).collect();
                     temps.sort_by(|a, b| b.value.partial_cmp(&a.value).unwrap_or(std::cmp::Ordering::Equal));
                     temps.dedup_by(|a, b| a.hardware == b.hardware && a.name == b.name);
@@ -247,7 +247,7 @@ fn dashboard(ui: &mut Ui, c: &mut PanelCtx) {
                         ui.vertical(|ui| ui.label(RichText::new("Датчиков пока нет. Подробнее в разделе «Датчики».").color(pal.dim)));
                     }
                     for t in temps.iter().take(7) {
-                        let col = th.color(Unit::Celsius, t.value as f64).unwrap_or(C_TEMP);
+                        let col = th.color(Unit::Celsius, t.value as f64).unwrap_or(C_TEMP());
                         egui::Sides::new().show(
                             ui,
                             |ui| {
@@ -268,7 +268,7 @@ fn dashboard(ui: &mut Ui, c: &mut PanelCtx) {
                     }
                 }
                 PanelKind::Processes => its.push(Box::new(move |ui: &mut Ui| card(ui, |ui| {
-                    card_header(ui, nav_icon(PanelKind::Processes), "Активные процессы", &format!("{}", s.processes.len()), ACCENT);
+                    card_header(ui, nav_icon(PanelKind::Processes), "Активные процессы", &format!("{}", s.processes.len()), ACCENT());
                     let mut p: Vec<&ProcInfo> = s.processes.iter().collect();
                     p.sort_by(|a, b| b.cpu.partial_cmp(&a.cpu).unwrap_or(std::cmp::Ordering::Equal));
                     for x in p.iter().take(7) {
@@ -286,7 +286,7 @@ fn dashboard(ui: &mut Ui, c: &mut PanelCtx) {
                     }
                 }))),
                 PanelKind::System => its.push(Box::new(move |ui: &mut Ui| card(ui, |ui| {
-                    card_header(ui, nav_icon(PanelKind::System), "Система", "", ACCENT);
+                    card_header(ui, nav_icon(PanelKind::System), "Система", "", ACCENT());
                     egui::Grid::new("dash_sys").num_columns(2).show(ui, |ui| {
                         kv(ui, "Компьютер", &s.system.hostname);
                         kv(ui, "Время работы", fmt_duration(s.system.uptime_s));
@@ -297,7 +297,7 @@ fn dashboard(ui: &mut Ui, c: &mut PanelCtx) {
                     for id in custom.iter() {
                         if let Some(m) = metrics.iter().find(|m| &m.id == id) {
                             its.push(Box::new(move |ui: &mut Ui| card(ui, |ui| {
-                                let col = th.color(m.unit, m.value).unwrap_or(ACCENT);
+                                let col = th.color(m.unit, m.value).unwrap_or(ACCENT());
                                 graph_card(ui, &m.label, &m.unit.format(m.value), h.get(&m.id), m.max.map(|x| x as f32), col, 50.0);
                             })));
                         }
@@ -323,8 +323,8 @@ fn cpu(ui: &mut Ui, c: &mut PanelCtx) {
     egui::ScrollArea::vertical().show(ui, |ui| {
         let th = c.th;
         card(ui, |ui| {
-            card_header(ui, nav_icon(PanelKind::Cpu), "Загрузка", &format!("{:.1}%", s.cpu.total), C_CPU);
-            sparkline(ui, h.get("cpu.total"), Some(100.0), C_CPU, Vec2::new(ui.available_width(), 150.0));
+            card_header(ui, nav_icon(PanelKind::Cpu), "Загрузка", &format!("{:.1}%", s.cpu.total), C_CPU());
+            sparkline(ui, h.get("cpu.total"), Some(100.0), C_CPU(), Vec2::new(ui.available_width(), 150.0));
             ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 26.0;
@@ -343,16 +343,16 @@ fn cpu(ui: &mut Ui, c: &mut PanelCtx) {
         let has_t = s.cpu.package_temp.is_some();
         ui.columns(if has_t { 2 } else { 1 }, |cols| {
             card(&mut cols[0], |ui| {
-                graph_card(ui, "Частота", &Unit::MHz.format(s.cpu.avg_freq_mhz as f64), h.get("cpu.freq"), None, C_CPU, 60.0);
+                graph_card(ui, "Частота", &Unit::MHz.format(s.cpu.avg_freq_mhz as f64), h.get("cpu.freq"), None, C_CPU(), 60.0);
             });
             if let (true, Some(t)) = (has_t, s.cpu.package_temp) {
                 card(&mut cols[1], |ui| {
-                    graph_card(ui, "Температура", &format!("{t:.0}°C"), h.get("cpu.temp"), None, C_TEMP, 60.0);
+                    graph_card(ui, "Температура", &format!("{t:.0}°C"), h.get("cpu.temp"), None, C_TEMP(), 60.0);
                 });
             }
         });
         card(ui, |ui| {
-            card_header(ui, "", "Логические процессоры", &format!("{}", s.cpu.per_core.len()), C_CPU);
+            card_header(ui, "", "Логические процессоры", &format!("{}", s.cpu.per_core.len()), C_CPU());
             ui.add_space(2.0);
             let ncol = ((ui.available_width() / 148.0).floor() as usize).max(1);
             egui::Grid::new("cores").spacing([8.0, 8.0]).show(ui, |ui| {
@@ -377,7 +377,7 @@ fn cpu(ui: &mut Ui, c: &mut PanelCtx) {
             let mut cpu_sensors = cpu_sensors;
             cpu_sensors.sort_by_key(|x| x.kind);
             card(ui, |ui| {
-                card_header(ui, "🔥", "Датчики процессора", &cpu_sensors.len().to_string(), C_TEMP);
+                card_header(ui, "🔥", "Датчики процессора", &cpu_sensors.len().to_string(), C_TEMP());
                 ui.add_space(4.0);
                 sensor_rows(ui, &cpu_sensors, c);
             });
@@ -395,12 +395,12 @@ fn memory(ui: &mut Ui, c: &mut PanelCtx) {
     let pct = if m.total > 0 { m.used as f64 * 100.0 / m.total as f64 } else { 0.0 };
     egui::ScrollArea::vertical().show(ui, |ui| {
         card(ui, |ui| {
-            card_header(ui, nav_icon(PanelKind::Memory), "Использование", &format!("{} ({pct:.0}%)", fmt_bytes(m.used as f64)), C_MEM);
-            sparkline(ui, h.get("mem.pct"), Some(100.0), C_MEM, Vec2::new(ui.available_width(), 150.0));
+            card_header(ui, nav_icon(PanelKind::Memory), "Использование", &format!("{} ({pct:.0}%)", fmt_bytes(m.used as f64)), C_MEM());
+            sparkline(ui, h.get("mem.pct"), Some(100.0), C_MEM(), Vec2::new(ui.available_width(), 150.0));
             ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 26.0;
-                stat(ui, "Используется", &fmt_bytes(m.used as f64), Some(C_MEM));
+                stat(ui, "Используется", &fmt_bytes(m.used as f64), Some(C_MEM()));
                 stat(ui, "Доступно", &fmt_bytes(m.available as f64), None);
                 stat(ui, "Всего", &fmt_bytes(m.total as f64), None);
                 if m.swap_total > 0 {
@@ -408,18 +408,18 @@ fn memory(ui: &mut Ui, c: &mut PanelCtx) {
                 }
             });
             ui.add_space(4.0);
-            bar(ui, pct as f32 / 100.0, "ОЗУ", C_MEM);
+            bar(ui, pct as f32 / 100.0, "ОЗУ", C_MEM());
             if m.swap_total > 0 {
-                bar(ui, m.swap_used as f32 / m.swap_total as f32, "Подкачка", C_MEM.gamma_multiply(0.7));
+                bar(ui, m.swap_used as f32 / m.swap_total as f32, "Подкачка", C_MEM().gamma_multiply(0.7));
             }
         });
         card(ui, |ui| {
-            card_header(ui, "📋", "Больше всего памяти", "", C_MEM);
+            card_header(ui, "📋", "Больше всего памяти", "", C_MEM());
             let mut p: Vec<&ProcInfo> = s.processes.iter().collect();
             p.sort_by(|a, b| b.mem.cmp(&a.mem));
             let top = p.first().map(|x| x.mem).unwrap_or(1).max(1);
             for x in p.iter().take(12) {
-                bar(ui, x.mem as f32 / top as f32, format!("{}  ·  {}", x.name, fmt_bytes(x.mem as f64)), C_MEM.gamma_multiply(0.85));
+                bar(ui, x.mem as f32 / top as f32, format!("{}  ·  {}", x.name, fmt_bytes(x.mem as f64)), C_MEM().gamma_multiply(0.85));
             }
         });
     });
@@ -442,13 +442,13 @@ fn gpu(ui: &mut Ui, c: &mut PanelCtx) {
                     ui.label(RichText::new(&g.name).heading());
                     ui.label(RichText::new(format!("{} · данные: {}", g.vendor, g.source)).weak());
                 });
-                graph_card(ui, "Загрузка", &opt(g.util, |u| format!("{u:.0}%")), h.get(&format!("gpu{i}.util")), Some(100.0), C_GPU, 110.0);
+                graph_card(ui, "Загрузка", &opt(g.util, |u| format!("{u:.0}%")), h.get(&format!("gpu{i}.util")), Some(100.0), C_GPU(), 110.0);
                 ui.columns(2, |cols| {
                     if let (Some(u), Some(t)) = (g.mem_used, g.mem_total) {
-                        graph_card(&mut cols[0], "Видеопамять", &format!("{} / {}", fmt_bytes(u as f64), fmt_bytes(t as f64)), h.get(&format!("gpu{i}.vram_pct")), Some(100.0), C_MEM, 50.0);
+                        graph_card(&mut cols[0], "Видеопамять", &format!("{} / {}", fmt_bytes(u as f64), fmt_bytes(t as f64)), h.get(&format!("gpu{i}.vram_pct")), Some(100.0), C_MEM(), 50.0);
                     }
                     if let Some(t) = g.temp {
-                        graph_card(&mut cols[1], "Температура", &format!("{t:.0}°C"), h.get(&format!("gpu{i}.temp")), None, C_TEMP, 50.0);
+                        graph_card(&mut cols[1], "Температура", &format!("{t:.0}°C"), h.get(&format!("gpu{i}.temp")), None, C_TEMP(), 50.0);
                     }
                 });
                 egui::Grid::new(("gpu_info", i)).num_columns(4).spacing([16.0, 4.0]).show(ui, |ui| {
@@ -488,7 +488,7 @@ fn gpu(ui: &mut Ui, c: &mut PanelCtx) {
                 if !g.engines.is_empty() {
                     ui.label(RichText::new("Движки").strong());
                     for (e, v) in &g.engines {
-                        bar(ui, v / 100.0, format!("{e}: {v:.0}%"), C_GPU);
+                        bar(ui, v / 100.0, format!("{e}: {v:.0}%"), C_GPU());
                     }
                 }
             });
@@ -530,11 +530,11 @@ fn disks(ui: &mut Ui, c: &mut PanelCtx) {
                 });
                 if d.total > 0 {
                     let used = d.total - d.available;
-                    bar(ui, used as f32 / d.total as f32, format!("Занято {} из {} (свободно {})", fmt_bytes(used as f64), fmt_bytes(d.total as f64), fmt_bytes(d.available as f64)), C_DISK);
+                    bar(ui, used as f32 / d.total as f32, format!("Занято {} из {} (свободно {})", fmt_bytes(used as f64), fmt_bytes(d.total as f64), fmt_bytes(d.available as f64)), C_DISK());
                 }
                 ui.columns(2, |cols| {
-                    graph_card(&mut cols[0], "Чтение", &Unit::BytesPerSec.format(d.read_bps), h.get(&format!("disk.{key}.read")), None, C_DISK, 45.0);
-                    graph_card(&mut cols[1], "Запись", &Unit::BytesPerSec.format(d.write_bps), h.get(&format!("disk.{key}.write")), None, C_NET2, 45.0);
+                    graph_card(&mut cols[0], "Чтение", &Unit::BytesPerSec.format(d.read_bps), h.get(&format!("disk.{key}.read")), None, C_DISK(), 45.0);
+                    graph_card(&mut cols[1], "Запись", &Unit::BytesPerSec.format(d.write_bps), h.get(&format!("disk.{key}.write")), None, C_NET2(), 45.0);
                 });
             });
             ui.add_space(4.0);
@@ -563,9 +563,9 @@ fn network(ui: &mut Ui, c: &mut PanelCtx) {
                     ui.label(RichText::new(n.ips.join("   ")).small());
                 }
                 ui.columns(2, |cols| {
-                    graph_card(&mut cols[0], "Приём ⬇", &Unit::BytesPerSec.format(n.rx_bps), h.get(&format!("net.{}.rx", n.name)), None, C_NET, 50.0);
+                    graph_card(&mut cols[0], "Приём ⬇", &Unit::BytesPerSec.format(n.rx_bps), h.get(&format!("net.{}.rx", n.name)), None, C_NET(), 50.0);
                     cols[0].label(RichText::new(format!("Всего: {}", fmt_bytes(n.rx_total as f64))).small().weak());
-                    graph_card(&mut cols[1], "Передача ⬆", &Unit::BytesPerSec.format(n.tx_bps), h.get(&format!("net.{}.tx", n.name)), None, C_NET2, 50.0);
+                    graph_card(&mut cols[1], "Передача ⬆", &Unit::BytesPerSec.format(n.tx_bps), h.get(&format!("net.{}.tx", n.name)), None, C_NET2(), 50.0);
                     cols[1].label(RichText::new(format!("Всего: {}", fmt_bytes(n.tx_total as f64))).small().weak());
                 });
             });
@@ -663,7 +663,7 @@ fn sensors(ui: &mut Ui, c: &mut PanelCtx) {
     let rich = snap.sources.iter().any(|s| s.ok && (s.name.contains("Libre") || s.name.contains("HWiNFO") || s.name.contains("PawnIO")));
     if !rich {
         card(ui, |ui| {
-            card_header(ui, "🔥", "Как получить все датчики", "", C_TEMP);
+            card_header(ui, "🔥", "Как получить все датчики", "", C_TEMP());
             ui.label("Температуры видеокарты и дисков SysMon читает сам. Для температуры и мощности процессора нужен драйвер PawnIO (его же использует LibreHardwareMonitor) и запуск от имени администратора.");
             ui.label("• PawnIO: установите с pawnio.eu, затем перезапустите SysMon от имени администратора.");
             ui.label("• Вентиляторы и напряжения материнской платы: запустите LibreHardwareMonitor или HWiNFO (Settings > Shared Memory Support), SysMon подхватит их сам.");
@@ -755,10 +755,10 @@ fn battery(ui: &mut Ui, c: &mut PanelCtx) {
     heading(ui, "Батарея", state);
     egui::ScrollArea::vertical().show(ui, |ui| {
         card(ui, |ui| {
-            card_header(ui, nav_icon(PanelKind::Battery), "Заряд", &format!("{:.0}%", b.percent), C_GPU);
-            sparkline(ui, c.sh.history.get("bat.pct"), Some(100.0), C_GPU, Vec2::new(ui.available_width(), 130.0));
+            card_header(ui, nav_icon(PanelKind::Battery), "Заряд", &format!("{:.0}%", b.percent), C_GPU());
+            sparkline(ui, c.sh.history.get("bat.pct"), Some(100.0), C_GPU(), Vec2::new(ui.available_width(), 130.0));
             ui.add_space(6.0);
-            bar(ui, b.percent / 100.0, format!("Заряд · {state}"), C_GPU);
+            bar(ui, b.percent / 100.0, format!("Заряд · {state}"), C_GPU());
             ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 26.0;
@@ -768,7 +768,7 @@ fn battery(ui: &mut Ui, c: &mut PanelCtx) {
             });
         });
         card(ui, |ui| {
-            card_header(ui, "♥", "Состояние батареи", "", C_GPU);
+            card_header(ui, "♥", "Состояние батареи", "", C_GPU());
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 26.0;
@@ -784,7 +784,7 @@ fn battery(ui: &mut Ui, c: &mut PanelCtx) {
                 if d > 0 {
                     ui.add_space(6.0);
                     let health = (f as f32 / d as f32).min(1.0);
-                    bar(ui, health, format!("Здоровье · {:.0}% от новой", health * 100.0), C_GPU);
+                    bar(ui, health, format!("Здоровье · {:.0}% от новой", health * 100.0), C_GPU());
                 }
             }
         });
@@ -798,7 +798,7 @@ fn system(ui: &mut Ui, c: &mut PanelCtx) {
     heading(ui, "Система", &s.system.product);
     egui::ScrollArea::vertical().show(ui, |ui| {
         card(ui, |ui| {
-            card_header(ui, "🖥", "Компьютер", &s.system.hostname, C_CPU);
+            card_header(ui, "🖥", "Компьютер", &s.system.hostname, C_CPU());
             ui.add_space(4.0);
             egui::Grid::new("sys").num_columns(2).spacing([24.0, 6.0]).show(ui, |ui| {
                 kv(ui, "ОС", &s.system.os);
@@ -817,7 +817,7 @@ fn system(ui: &mut Ui, c: &mut PanelCtx) {
         });
         card(ui, |ui| {
             let ok = s.sources.iter().filter(|x| x.ok).count();
-            card_header(ui, "🔌", "Источники данных", &format!("{ok} из {}", s.sources.len()), C_NET);
+            card_header(ui, "🔌", "Источники данных", &format!("{ok} из {}", s.sources.len()), C_NET());
             ui.add_space(4.0);
             let pal = crate::ui::theme::pal(ui.ctx());
             egui::Grid::new("sources").num_columns(4).striped(true).spacing([16.0, 6.0]).show(ui, |ui| {
@@ -856,7 +856,7 @@ fn custom(ui: &mut Ui, c: &mut PanelCtx) {
             for id in c.st.custom_metrics.clone() {
                 its.push(Box::new(move |ui: &mut Ui| card(ui, |ui| match sh.metrics.iter().find(|m| m.id == id) {
                     Some(m) => {
-                        let col = th.color(m.unit, m.value).unwrap_or(ACCENT);
+                        let col = th.color(m.unit, m.value).unwrap_or(ACCENT());
                         graph_card(ui, &m.label, &m.unit.format(m.value), sh.history.get(&m.id), m.max.map(|x| x as f32), col, 70.0);
                     }
                     None => {
@@ -910,7 +910,7 @@ fn users(ui: &mut Ui, c: &mut PanelCtx) {
                     ui.label(RichText::new("Диск").weak());
                     ui.label(RichText::new("GPU").weak());
                     ui.end_row();
-                    ui.label(RichText::new(format!("{:.1}%", u.cpu)).color(c.th.color(Unit::Percent, u.cpu as f64).unwrap_or(C_CPU)));
+                    ui.label(RichText::new(format!("{:.1}%", u.cpu)).color(c.th.color(Unit::Percent, u.cpu as f64).unwrap_or(C_CPU())));
                     ui.label(format!("{} ({:.0}%)", fmt_bytes(u.mem as f64), u.mem as f64 * 100.0 / total_mem as f64));
                     ui.label(Unit::BytesPerSec.format(u.disk));
                     ui.label(format!("{:.0}%", u.gpu));

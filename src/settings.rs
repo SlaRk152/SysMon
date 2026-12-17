@@ -154,6 +154,75 @@ pub struct Settings {
     pub crit_temp: f32,
     /// Глобальные горячие клавиши и трей
     pub hotkeys: crate::ui::shell::HotkeySettings,
+    /// Тема «Своё фото»
+    pub photo: PhotoSettings,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum PhotoTone {
+    /// Светлая или тёмная — по яркости фото
+    #[default]
+    Auto,
+    Dark,
+    Light,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum GlassStyle {
+    /// Прозрачное стекло с преломлением и бликами по краям
+    #[default]
+    Liquid,
+    /// Матовое: фото под карточкой размыто
+    Frosted,
+    /// Без стекла: просто полупрозрачная заливка
+    Clear,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PhotoSettings {
+    /// Путь к текущей картинке
+    pub path: String,
+    /// Все добавленные картинки (галерея для быстрого переключения)
+    pub library: Vec<String>,
+    /// Насколько ярко видно фото (0 — почти не видно, 1 — как есть)
+    pub visibility: f32,
+    /// Непрозрачность карточек (0 — стекло, 1 — сплошные)
+    pub card_opacity: f32,
+    /// Стекло карточек
+    pub glass: GlassStyle,
+    /// Цвет кнопок и выделения в каждой карточке — по участку фото под ней
+    pub local_colors: bool,
+    pub tone: PhotoTone,
+    /// Показывать фото целиком, без обрезки (вокруг — размытое)
+    pub fit: bool,
+    /// Какая точка фото остаётся видна при обрезке (0..1 по X и Y)
+    pub focus: [f32; 2],
+}
+
+impl PhotoSettings {
+    /// Добавить картинку в галерею (без повторов)
+    pub fn add(&mut self, path: &str) {
+        if !path.is_empty() && !self.library.iter().any(|p| p == path) {
+            self.library.push(path.to_string());
+        }
+    }
+
+    /// Переключиться на соседнюю картинку галереи
+    pub fn step(&mut self, d: i32) {
+        let n = self.library.len() as i32;
+        if n == 0 {
+            return;
+        }
+        let i = self.library.iter().position(|p| *p == self.path).map(|i| i as i32).unwrap_or(-1);
+        self.path = self.library[((i + d).rem_euclid(n)) as usize].clone();
+    }
+}
+
+impl Default for PhotoSettings {
+    fn default() -> Self {
+        Self { path: String::new(), library: Vec::new(), visibility: 1.0, card_opacity: 0.3, glass: GlassStyle::Liquid, local_colors: true, tone: PhotoTone::Auto, fit: false, focus: [0.5, 0.3] }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -206,6 +275,7 @@ impl Default for Settings {
             warn_temp: 75.0,
             crit_temp: 90.0,
             hotkeys: Default::default(),
+            photo: Default::default(),
         }
     }
 }
@@ -220,6 +290,7 @@ impl Settings {
         }
         self.refresh_ms = self.refresh_ms.clamp(200, 10_000);
         self.ui_scale = self.ui_scale.clamp(0.6, 2.5);
+        self.photo.add(&self.photo.path.clone());
     }
 }
 

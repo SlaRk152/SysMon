@@ -21,12 +21,16 @@ pub enum Theme {
     Gruvbox,
     Dracula,
     Matrix,
+    /// Своё фото на фоне, цвета подбираются по нему
+    Photo,
 }
 
 /// Палитра темы
 #[derive(Clone, Copy, Debug)]
 pub struct Pal {
     pub dark: bool,
+    /// Фон — фото пользователя: панели прозрачные, карточки «стеклянные»
+    pub photo: bool,
     /// Фон окна (контент)
     pub bg: Color32,
     /// Фон боковой панели
@@ -50,7 +54,7 @@ const fn rgb(x: u32) -> Color32 {
 }
 
 impl Theme {
-    pub const ALL: [Theme; 7] = [Theme::Dark, Theme::Light, Theme::Midnight, Theme::Nord, Theme::Gruvbox, Theme::Dracula, Theme::Matrix];
+    pub const ALL: [Theme; 8] = [Theme::Dark, Theme::Light, Theme::Midnight, Theme::Nord, Theme::Gruvbox, Theme::Dracula, Theme::Matrix, Theme::Photo];
 
     pub fn title(self) -> &'static str {
         match self {
@@ -61,12 +65,14 @@ impl Theme {
             Theme::Gruvbox => "Gruvbox",
             Theme::Dracula => "Dracula",
             Theme::Matrix => "Матрица",
+            Theme::Photo => "🖼 Своё фото",
         }
     }
 
     pub fn pal(self) -> Pal {
         let d = |bg, side, card, card2, border, text, dim, accent| Pal {
             dark: true,
+            photo: false,
             bg: rgb(bg),
             side: rgb(side),
             card: rgb(card),
@@ -81,7 +87,7 @@ impl Theme {
             bad: rgb(0xff6b6b),
         };
         match self {
-            Theme::Dark => d(0x1c1c1c, 0x202020, 0x2b2b2b, 0x333333, 0x3a3a3a, 0xf3f3f3, 0x9e9e9e, 0x60cdff),
+            Theme::Dark | Theme::Photo => d(0x1c1c1c, 0x202020, 0x2b2b2b, 0x333333, 0x3a3a3a, 0xf3f3f3, 0x9e9e9e, 0x60cdff),
             Theme::Midnight => d(0x0b1020, 0x0e1428, 0x141c36, 0x1b2444, 0x243055, 0xdbe3f8, 0x8792b5, 0x5b8cff),
             Theme::Nord => d(0x2e3440, 0x2b303b, 0x3b4252, 0x434c5e, 0x4c566a, 0xeceff4, 0xa3adc2, 0x88c0d0),
             Theme::Gruvbox => d(0x1d2021, 0x1d2021, 0x282828, 0x32302f, 0x3c3836, 0xebdbb2, 0xa89984, 0xfabd2f),
@@ -89,6 +95,7 @@ impl Theme {
             Theme::Matrix => d(0x020602, 0x030a03, 0x071207, 0x0c1c0c, 0x123012, 0x9dffb0, 0x4fae63, 0x00e050),
             Theme::Light => Pal {
                 dark: false,
+                photo: false,
                 bg: rgb(0xf3f3f3),
                 side: rgb(0xebebeb),
                 card: rgb(0xfbfbfb),
@@ -105,8 +112,14 @@ impl Theme {
         }
     }
 
-    pub fn visuals(self) -> Visuals {
-        let p = self.pal();
+    /// Применить тему и общие стили к контексту.
+    pub fn apply(self, ctx: &egui::Context) {
+        apply_pal(ctx, self.pal());
+    }
+}
+
+/// Визуальный стиль egui по палитре.
+pub fn visuals_for(p: Pal) -> Visuals {
         let mut v = if p.dark { Visuals::dark() } else { Visuals::light() };
         v.panel_fill = p.bg;
         v.window_fill = p.card;
@@ -141,13 +154,68 @@ impl Theme {
         w.hovered.fg_stroke = Stroke::new(1.5, p.text);
         w.active.fg_stroke = Stroke::new(1.5, p.text);
         w.hovered.bg_stroke = Stroke::new(1.0, p.accent.gamma_multiply(0.5));
+        if p.photo {
+            v.panel_fill = Color32::TRANSPARENT;
+            v.extreme_bg_color = if p.dark { Color32::from_black_alpha(70) } else { Color32::from_white_alpha(150) };
+            v.faint_bg_color = if p.dark { Color32::from_white_alpha(8) } else { Color32::from_black_alpha(8) };
+            // Окна и меню должны читаться поверх любой картинки
+            v.window_fill = opaque(p.card, p.bg, 0.94);
+            // Кнопки — в цвете акцента
+            v.widgets.inactive.weak_bg_fill = mix(p.card2, p.accent, 0.22);
+            v.widgets.inactive.bg_fill = v.widgets.inactive.weak_bg_fill;
+            v.widgets.hovered.weak_bg_fill = mix(p.card2, p.accent, 0.38);
+            v.widgets.hovered.bg_fill = v.widgets.hovered.weak_bg_fill;
+            v.widgets.active.weak_bg_fill = mix(p.card2, p.accent, 0.5);
+            v.widgets.active.bg_fill = v.widgets.active.weak_bg_fill;
+            v.widgets.hovered.bg_stroke = Stroke::new(1.0, p.accent.gamma_multiply(0.8));
+        }
         v
-    }
+}
 
-    /// Применить тему и общие стили к контексту.
-    pub fn apply(self, ctx: &egui::Context) {
-        ctx.set_visuals(self.visuals());
-        ctx.data_mut(|d| d.insert_temp(Id::NULL.with("sysmon_pal"), self.pal()));
+/// Подкрасить стиль текущего `ui` под местный акцент (кнопки, выделение, ползунки).
+pub fn tint_ui(ui: &mut egui::Ui, p: &Pal) {
+    let v = ui.visuals_mut();
+    v.selection.bg_fill = p.accent.gamma_multiply(if p.dark { 0.45 } else { 0.32 });
+    v.selection.stroke = Stroke::new(1.0, p.accent);
+    v.hyperlink_color = p.accent;
+    let w = &mut v.widgets;
+    w.inactive.weak_bg_fill = mix(p.card2, p.accent, 0.22);
+    w.inactive.bg_fill = w.inactive.weak_bg_fill;
+    w.hovered.weak_bg_fill = mix(p.card2, p.accent, 0.38);
+    w.hovered.bg_fill = w.hovered.weak_bg_fill;
+    w.active.weak_bg_fill = mix(p.card2, p.accent, 0.5);
+    w.active.bg_fill = w.active.weak_bg_fill;
+    w.hovered.bg_stroke = Stroke::new(1.0, p.accent.gamma_multiply(0.8));
+}
+
+/// Временная подмена палитры (местные цвета карточки); возвращает прежнюю.
+pub fn set_pal(ctx: &egui::Context, p: Pal) -> Pal {
+    let old = pal(ctx);
+    ctx.data_mut(|d| d.insert_temp(Id::NULL.with("sysmon_pal"), p));
+    old
+}
+
+/// Смешение цветов с учётом прозрачности: a*(1-t) + b*t, альфа от `a`.
+pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
+    let [ar, ag, ab, aa] = a.to_srgba_unmultiplied();
+    let [br, bg, bb, _] = b.to_srgba_unmultiplied();
+    let m = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
+    Color32::from_rgba_unmultiplied(m(ar, br), m(ag, bg), m(ab, bb), aa)
+}
+
+/// Полупрозрачный цвет `c`, положенный на `under`, с итоговой непрозрачностью `alpha`.
+fn opaque(c: Color32, under: Color32, alpha: f32) -> Color32 {
+    let [r, g, b, a] = c.to_srgba_unmultiplied();
+    let k = a as f32 / 255.0;
+    let [ur, ug, ub, _] = under.to_srgba_unmultiplied();
+    let m = |x: u8, y: u8| (y as f32 + (x as f32 - y as f32) * k) as u8;
+    Color32::from_rgba_unmultiplied(m(r, ur), m(g, ug), m(b, ub), (alpha * 255.0) as u8)
+}
+
+/// Применить палитру и общие стили к контексту.
+pub fn apply_pal(ctx: &egui::Context, p: Pal) {
+        ctx.set_visuals(visuals_for(p));
+        ctx.data_mut(|d| d.insert_temp(Id::NULL.with("sysmon_pal"), p));
         ctx.all_styles_mut(|s| {
             s.spacing.item_spacing = egui::vec2(8.0, 6.0);
             s.spacing.button_padding = egui::vec2(10.0, 5.0);
@@ -166,7 +234,6 @@ impl Theme {
             ]
             .into();
         });
-    }
 }
 
 fn lift(c: Color32, dark: bool, f: f32) -> Color32 {

@@ -4,6 +4,7 @@ pub mod alerts_page;
 pub mod connections;
 pub mod overlay;
 pub mod panels;
+pub mod photo;
 pub mod procs;
 pub mod services;
 pub mod shell;
@@ -33,6 +34,7 @@ pub struct UiState {
     pub net_hide_idle: bool,
     pub show_settings: bool,
     pub show_overlay_settings: bool,
+    pub show_photo_settings: bool,
     pub message: Option<(String, f64)>,
     pub app_filter: String,
     pub app_running_only: bool,
@@ -68,6 +70,7 @@ impl Default for UiState {
             net_hide_idle: true,
             show_settings: false,
             show_overlay_settings: false,
+            show_photo_settings: false,
             message: None,
             app_filter: String::new(),
             app_running_only: false,
@@ -106,12 +109,21 @@ pub struct App {
     hidden_to_tray: bool,
     /// После «Показать окно» не прячем окно снова, пока оно восстанавливается
     no_hide_until: Option<std::time::Instant>,
+    photo: photo::Loader,
+    thumbs: photo::Thumbs,
 }
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let mut settings: Settings = cc.storage.and_then(|s| eframe::get_value(s, eframe::APP_KEY)).unwrap_or_default();
         settings.normalize();
+        // Обои из папки wallpapers рядом с exe сразу видны в галерее
+        for p in photo::bundled_wallpapers() {
+            settings.photo.add(&p);
+        }
+        if settings.photo.path.is_empty() {
+            settings.photo.path = settings.photo.library.first().cloned().unwrap_or_default();
+        }
         theme::install_fonts(&cc.egui_ctx);
         let ctx = cc.egui_ctx.clone();
         let hist = history_len(&settings);
@@ -137,11 +149,50 @@ impl App {
             shell,
             hidden_to_tray: false,
             no_hide_until: None,
+            photo: Default::default(),
+            thumbs: Default::default(),
         }
     }
 }
 
 impl App {
+    /// Тема на этот кадр. Для «Своего фото» — рисует фон и возвращает вид фото.
+    fn apply_theme(&mut self, ctx: &egui::Context, side_w: f32) -> Option<photo::View> {
+        let ps = &self.settings.photo;
+        let loaded = if self.settings.theme == theme::Theme::Photo { self.photo.ensure(ctx, &ps.path) } else { None };
+        let Some(p) = loaded else {
+            self.settings.theme.apply(ctx);
+            widgets::set_series(None);
+            photo::set_view(ctx, None);
+            return None;
+        };
+        let dark = match ps.tone {
+            crate::settings::PhotoTone::Auto => p.auto_dark(),
+            crate::settings::PhotoTone::Dark => true,
+            crate::settings::PhotoTone::Light => false,
+        };
+        let pal = p.pal(dark, ps.card_opacity);
+        theme::apply_pal(ctx, pal);
+        widgets::set_series(Some(p.series(dark)));
+        let screen = ctx.content_rect();
+        let view = photo::View {
+            cover: photo::cover_rect(screen, p.aspect, ps.focus),
+            fit: ps.fit.then(|| photo::fit_rect(screen, p.aspect, ps.focus)),
+            photo: p,
+            dark,
+            glass: ps.glass,
+            local: ps.local_colors,
+            glass_tint: if dark { egui::Color32::from_gray(((1.0 - photo::scrim_alpha(true, ps.visibility)) * 255.0) as u8) } else { egui::Color32::WHITE },
+        };
+        let painter = ctx.layer_painter(egui::LayerId::background());
+        photo::paint_background(&painter, screen, &view, ps.visibility);
+        // Боковая панель — матовое стекло
+        let side = egui::Rect::from_min_size(screen.min, Vec2::new(side_w, screen.height()));
+        painter.add(view.glass(side, 0));
+        photo::set_view(ctx, Some(view.clone()));
+        Some(view)
+    }
+
     fn handle_shell(&mut self, ctx: &egui::Context) {
         self.shell.set_hotkeys(&self.settings.hotkeys);
         let events = self.shell.poll();
@@ -246,7 +297,33 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        self.settings.theme.apply(&ctx);
+        // Картинку можно просто перетащить в окно
+        let dropped: Vec<String> = ctx
+            .input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect::<Vec<_>>())
+            .into_iter()
+            .flat_map(|p| {
+                // Папку тоже можно перетащить: берём картинки из неё
+                if p.is_dir() {
+                    let mut v: Vec<_> = std::fs::read_dir(&p).map(|rd| rd.filter_map(|e| e.ok().map(|e| e.path())).collect()).unwrap_or_default();
+                    v.sort();
+                    v
+                } else {
+                    vec![p]
+                }
+            })
+            .filter(|p| photo::is_image(p))
+            .map(|p| p.display().to_string())
+            .collect();
+        if let Some(first) = dropped.first() {
+            for p in &dropped {
+                self.settings.photo.add(p);
+            }
+            self.settings.photo.path = first.clone();
+            self.settings.theme = theme::Theme::Photo;
+            self.photo.retry();
+        }
+        let side_w = 232.0;
+        let view = self.apply_theme(&ctx, side_w);
         if (ctx.zoom_factor() - self.settings.ui_scale).abs() > 0.01 {
             ctx.set_zoom_factor(self.settings.ui_scale);
         }
@@ -289,14 +366,23 @@ impl eframe::App for App {
         let th = thresholds(&self.settings);
 
         let pal = theme::pal(&ctx);
+        let bg_fill = if pal.photo { egui::Color32::TRANSPARENT } else { pal.bg };
+        let nav_pal = match &view {
+            Some(v) => v.local_pal(pal, egui::Rect::from_min_size(ctx.content_rect().min, Vec2::new(side_w, ctx.content_rect().height() * 0.5))),
+            None => pal,
+        };
 
         // Боковая навигация
         egui::Panel::left("nav")
             .resizable(false)
-            .exact_size(232.0)
+            .exact_size(side_w)
             .show_separator_line(false)
             .frame(egui::Frame::NONE.fill(pal.side).inner_margin(egui::Margin { left: 10, right: 10, top: 14, bottom: 10 }))
             .show(ui, |ui| {
+                let pal = nav_pal;
+                if pal.photo {
+                    theme::tint_ui(ui, &pal);
+                }
                 // Логотип
                 ui.horizontal(|ui| {
                     ui.add_space(6.0);
@@ -309,7 +395,7 @@ impl eframe::App for App {
                     });
                 });
                 ui.add_space(14.0);
-                let footer_h = 92.0;
+                let footer_h = 132.0;
                 egui::ScrollArea::vertical()
                     .max_height(ui.available_height() - footer_h)
                     .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
@@ -345,6 +431,9 @@ impl eframe::App for App {
                     if nav_button(ui, &pal, "⛭", "Настройки", self.ui.show_settings).clicked() {
                         self.ui.show_settings = !self.ui.show_settings;
                     }
+                    if nav_button(ui, &pal, "🖼", "Обои и стекло", self.ui.show_photo_settings).clicked() {
+                        self.ui.show_photo_settings = !self.ui.show_photo_settings;
+                    }
                     if nav_button(ui, &pal, "🖵", "Оверлей: показатели", self.ui.show_overlay_settings).clicked() {
                         self.ui.show_overlay_settings = !self.ui.show_overlay_settings;
                     }
@@ -354,7 +443,7 @@ impl eframe::App for App {
         // Верхняя строка: действия
         egui::Panel::top("top")
             .show_separator_line(false)
-            .frame(egui::Frame::NONE.fill(pal.bg).inner_margin(egui::Margin { left: 20, right: 16, top: 10, bottom: 4 }))
+            .frame(egui::Frame::NONE.fill(bg_fill).inner_margin(egui::Margin { left: 20, right: 16, top: 10, bottom: 4 }))
             .show(ui, |ui| {
             ui.horizontal(|ui| {
                 let t = ctx.input(|i| i.time);
@@ -438,6 +527,14 @@ impl eframe::App for App {
                         ));
                     }
                 });
+                    if pal.photo && self.settings.photo.library.len() > 1 {
+                        if ui.small_button("▶").on_hover_text("Следующие обои").clicked() {
+                            self.settings.photo.step(1);
+                        }
+                        if ui.small_button("◀").on_hover_text("Предыдущие обои").clicked() {
+                            self.settings.photo.step(-1);
+                        }
+                    }
                     let ov = self.settings.overlay.enabled;
                     if pill(ui, &pal, "🖵 Оверлей", ov).on_hover_text("Ctrl+Shift+O — показать/скрыть оверлей поверх всех окон").clicked() {
                         self.settings.overlay.enabled = !ov;
@@ -457,11 +554,16 @@ impl eframe::App for App {
 
         egui::CentralPanel::no_frame().show(ui, |ui| {
             let ui = &mut *ui;
-            egui::Frame::NONE.fill(pal.bg).inner_margin(egui::Margin { left: 20, right: 16, top: 6, bottom: 12 }).show(ui, |ui| {
+            egui::Frame::NONE.fill(bg_fill).inner_margin(egui::Margin { left: 20, right: 16, top: 6, bottom: 12 }).show(ui, |ui| {
             ui.set_min_size(ui.available_size());
             let mut pc = PanelCtx { sh: &sh, st: &mut self.settings, ui: &mut self.ui, cmd: &self.collector.tx, th };
             let sel = pc.st.selected;
-            panels::show(ui, sel, &mut pc);
+            // Таблицы прямо на фото не читаются — подкладываем стекло
+            if pal.photo && (panels::nav_group(sel) == 1 || matches!(sel, PanelKind::Alerts | PanelKind::Sensors)) {
+                widgets::glass_page(ui, |ui| panels::show(ui, sel, &mut pc));
+            } else {
+                panels::show(ui, sel, &mut pc);
+            }
             procs::details_window(&ctx, &mut pc);
             });
         });
@@ -471,6 +573,23 @@ impl eframe::App for App {
             let mut open = true;
             egui::Window::new("⛭ Настройки").open(&mut open).collapsible(false).default_width(440.0).default_height(560.0).default_pos(ctx.content_rect().center() - Vec2::new(220.0, 280.0)).show(&ctx, |ui| settings_ui(ui, &mut self.settings, self.shell.errors()));
             self.ui.show_settings = open;
+        }
+        if self.ui.show_photo_settings {
+            let mut open = true;
+            egui::Window::new("🖼 Обои и стекло").open(&mut open).collapsible(false).default_width(440.0).default_height(640.0).default_pos(ctx.content_rect().center() - Vec2::new(220.0, 300.0)).show(&ctx, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    let mut on = self.settings.theme == theme::Theme::Photo;
+                    if ui.checkbox(&mut on, "Своё фото на фоне (тема подстраивается под него)").changed() {
+                        self.settings.theme = if on { theme::Theme::Photo } else { theme::Theme::Dark };
+                    }
+                    let before = self.settings.photo.path.clone();
+                    photo_settings_ui(ui, &mut self.settings.photo, &mut self.photo, &mut self.thumbs);
+                    if self.settings.photo.path != before && !self.settings.photo.path.is_empty() {
+                        self.settings.theme = theme::Theme::Photo;
+                    }
+                });
+            });
+            self.ui.show_photo_settings = open;
         }
         if self.ui.show_overlay_settings {
             let mut open = true;
@@ -511,6 +630,9 @@ fn settings_ui(ui: &mut egui::Ui, s: &mut Settings, shell_errors: &[String]) {
                     }
                 });
             });
+            if s.theme == theme::Theme::Photo {
+                ui.label(RichText::new("Картинки, яркость и стекло — кнопка «🖼 Обои и стекло» в меню слева").weak());
+            }
             ui.checkbox(&mut s.always_on_top, "Главное окно поверх всех");
         });
         egui::CollapsingHeader::new("Разделы в меню").default_open(true).show(ui, |ui| {
@@ -557,6 +679,132 @@ fn settings_ui(ui: &mut egui::Ui, s: &mut Settings, shell_errors: &[String]) {
         if ui.button("Сбросить все настройки").clicked() {
             *s = Settings::default();
         }
+    });
+}
+
+fn photo_settings_ui(ui: &mut egui::Ui, ps: &mut crate::settings::PhotoSettings, loader: &mut photo::Loader, thumbs: &mut photo::Thumbs) {
+    use crate::settings::PhotoTone;
+    ui.add_space(4.0);
+    egui::Frame::NONE.fill(theme::pal(ui.ctx()).card2).corner_radius(theme::RADIUS_SM).inner_margin(10).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            if ui.button("📂 Добавить фото…").on_hover_text("Можно выбрать сразу несколько").clicked() {
+                let picked = photo::pick_files();
+                if let Some(first) = picked.first() {
+                    for p in &picked {
+                        ps.add(p);
+                    }
+                    ps.path = first.clone();
+                    loader.retry();
+                }
+            }
+            if ps.library.len() > 1 {
+                if ui.button("◀").on_hover_text("Предыдущее фото").clicked() {
+                    ps.step(-1);
+                }
+                if ui.button("▶").on_hover_text("Следующее фото").clicked() {
+                    ps.step(1);
+                }
+            }
+        });
+        // Галерея: миниатюры, клик — поставить, ✖ — убрать из списка
+        if !ps.library.is_empty() {
+            let mut remove: Option<usize> = None;
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+                for (i, p) in ps.library.clone().iter().enumerate() {
+                    let cur = *p == ps.path;
+                    let size = Vec2::new(64.0, 80.0);
+                    let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
+                    let pal = theme::pal(ui.ctx());
+                    let painter = ui.painter();
+                    match thumbs.get(ui.ctx(), p) {
+                        Some(t) => {
+                            // Обрезаем миниатюру по центру под рамку
+                            let ta = t.aspect_ratio();
+                            let ra = size.x / size.y;
+                            let uv = if ta > ra {
+                                let w = ra / ta;
+                                egui::Rect::from_min_max(egui::pos2((1.0 - w) / 2.0, 0.0), egui::pos2((1.0 + w) / 2.0, 1.0))
+                            } else {
+                                let h = ta / ra;
+                                egui::Rect::from_min_max(egui::pos2(0.0, (1.0 - h) / 2.0), egui::pos2(1.0, (1.0 + h) / 2.0))
+                            };
+                            painter.add(egui::Shape::Rect(egui::epaint::RectShape::filled(rect, 6, egui::Color32::WHITE).with_texture(t.id(), uv)));
+                        }
+                        None => {
+                            painter.rect_filled(rect, 6, pal.card2);
+                        }
+                    }
+                    let stroke = if cur { egui::Stroke::new(2.5, pal.accent) } else if resp.hovered() { egui::Stroke::new(1.5, pal.text.gamma_multiply(0.6)) } else { egui::Stroke::new(1.0, pal.border) };
+                    painter.rect_stroke(rect, 6, stroke, egui::StrokeKind::Inside);
+                    let resp = resp.on_hover_text(p.as_str());
+                    if resp.clicked() {
+                        ps.path = p.clone();
+                        loader.retry();
+                    }
+                    resp.context_menu(|ui| {
+                        if ui.button("✖ Убрать из галереи").clicked() {
+                            remove = Some(i);
+                            ui.close();
+                        }
+                    });
+                }
+            });
+            if let Some(i) = remove {
+                let gone = ps.library.remove(i);
+                if gone == ps.path {
+                    ps.path = ps.library.first().cloned().unwrap_or_default();
+                }
+            }
+            ui.label(RichText::new("Правый клик по миниатюре — убрать из галереи").size(11.0).weak());
+        }
+        ui.horizontal(|ui| {
+            ui.label("Файл");
+            if ui.add(egui::TextEdit::singleline(&mut ps.path).hint_text("путь к картинке или перетащите её в окно").desired_width(f32::INFINITY)).changed() {
+                loader.retry();
+            }
+        });
+        if loader.loading() {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label("Загружаю фото…");
+            });
+        } else if let Some(e) = &loader.error {
+            ui.colored_label(theme::pal(ui.ctx()).bad, e);
+        } else if ps.path.is_empty() {
+            ui.label(RichText::new("Выберите картинку (JPG, PNG, WebP) или перетащите её в окно SysMon. Цвета кнопок и графиков подберутся по фото.").weak());
+        }
+        egui::Grid::new("photo_grid").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
+            ui.label("Подложка");
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut ps.tone, PhotoTone::Auto, "Авто");
+                ui.selectable_value(&mut ps.tone, PhotoTone::Dark, "Тёмная");
+                ui.selectable_value(&mut ps.tone, PhotoTone::Light, "Светлая");
+            });
+            ui.end_row();
+            ui.label("Яркость фото");
+            ui.add(egui::Slider::new(&mut ps.visibility, 0.0..=1.0).show_value(false));
+            ui.end_row();
+            ui.label("Плотность карточек");
+            ui.add(egui::Slider::new(&mut ps.card_opacity, 0.0..=1.0).show_value(false));
+            ui.end_row();
+            ui.label("Положение по X");
+            ui.add(egui::Slider::new(&mut ps.focus[0], 0.0..=1.0).show_value(false));
+            ui.end_row();
+            ui.label("Положение по Y");
+            ui.add(egui::Slider::new(&mut ps.focus[1], 0.0..=1.0).show_value(false));
+            ui.end_row();
+        });
+        ui.checkbox(&mut ps.fit, "Фото целиком, без обрезки (по краям — размытое)");
+        ui.horizontal(|ui| {
+            use crate::settings::GlassStyle;
+            ui.label("Стекло");
+            ui.selectable_value(&mut ps.glass, GlassStyle::Liquid, "💧 Liquid glass").on_hover_text("Прозрачное стекло: фото видно чётко, у краёв преломляется, по кромке блики");
+            ui.selectable_value(&mut ps.glass, GlassStyle::Frosted, "Матовое").on_hover_text("Фото под карточками размыто — текст читается лучше всего");
+            ui.selectable_value(&mut ps.glass, GlassStyle::Clear, "Без стекла");
+        });
+        ui.checkbox(&mut ps.local_colors, "Кнопки в цвет фото рядом с ними");
     });
 }
 

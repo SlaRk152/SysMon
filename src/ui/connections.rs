@@ -93,7 +93,7 @@ pub fn show(ui: &mut Ui, c: &mut PanelCtx) {
             "📶",
             "Сетевая активность процессов",
             &if have_rates { format!("⬇ {}  ⬆ {}", Unit::BytesPerSec.format(rx_all), Unit::BytesPerSec.format(tx_all)) } else { String::new() },
-            C_NET,
+            C_NET(),
         );
         if !have_rates {
             let note = snap
@@ -131,7 +131,7 @@ pub fn show(ui: &mut Ui, c: &mut PanelCtx) {
                     Unit::BytesPerSec.format(p.net_rx_bps.unwrap_or(0.0)),
                     Unit::BytesPerSec.format(p.net_tx_bps.unwrap_or(0.0))
                 );
-                bar(ui, if total > 0.0 { (r / total) as f32 } else { 0.0 }, text, C_NET);
+                bar(ui, if total > 0.0 { (r / total) as f32 } else { 0.0 }, text, C_NET());
             }
         });
         ui.label(RichText::new("Справа — доля процесса в общем трафике.").size(11.0).color(pal.faint));
@@ -282,7 +282,7 @@ pub fn show(ui: &mut Ui, c: &mut PanelCtx) {
                                         Unit::BytesPerSec.format(p.net_rx_bps.unwrap_or(0.0)),
                                         Unit::BytesPerSec.format(p.net_tx_bps.unwrap_or(0.0))
                                     ))
-                                    .color(C_NET),
+                                    .color(C_NET()),
                                 );
                             }
                         });

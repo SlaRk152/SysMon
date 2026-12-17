@@ -378,8 +378,8 @@ pub fn details_window(ctx: &egui::Context, c: &mut PanelCtx) {
             }
         });
         let h = &c.ui.details_hist;
-        super::widgets::graph_card(ui, "ЦП", &format!("{:.1}%", p.cpu), Some(&h.1), None, super::widgets::C_CPU, 60.0);
-        super::widgets::graph_card(ui, "Память", &fmt_bytes(p.mem as f64), Some(&h.2), None, super::widgets::C_MEM, 60.0);
+        super::widgets::graph_card(ui, "ЦП", &format!("{:.1}%", p.cpu), Some(&h.1), None, super::widgets::C_CPU(), 60.0);
+        super::widgets::graph_card(ui, "Память", &fmt_bytes(p.mem as f64), Some(&h.2), None, super::widgets::C_MEM(), 60.0);
         let children: Vec<&ProcInfo> = snap.processes.iter().filter(|x| x.parent == Some(p.pid) && x.pid != p.pid).collect();
         if !children.is_empty() {
             egui::CollapsingHeader::new(format!("Дочерние процессы ({})", children.len())).show(ui, |ui| {
