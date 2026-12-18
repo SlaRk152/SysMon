@@ -363,7 +363,7 @@ fn show_impl(ui: &mut Ui, st: &mut ServicesState) {
             }
         }
         if !is_elevated() && ui.button("🛡 Перезапустить от имени администратора").clicked() {
-            if let Err(e) = relaunch_as_admin() {
+            if let Err(e) = super::launch::relaunch_elevated() {
                 st.set_status(e, true);
             }
         }

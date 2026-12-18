@@ -3,6 +3,7 @@
 pub mod alerts_page;
 pub mod connections;
 pub mod gallery;
+pub mod launch;
 pub mod overlay;
 pub mod panels;
 pub mod photo;
@@ -37,6 +38,7 @@ pub struct UiState {
     pub show_overlay_settings: bool,
     pub show_photo_settings: bool,
     pub message: Option<(String, f64)>,
+    pub launch: launch::LaunchUi,
     pub app_filter: String,
     pub app_running_only: bool,
     pub app_sort: panels::AppSort,
@@ -73,6 +75,7 @@ impl Default for UiState {
             show_overlay_settings: false,
             show_photo_settings: false,
             message: None,
+            launch: Default::default(),
             app_filter: String::new(),
             app_running_only: false,
             app_sort: Default::default(),
@@ -114,6 +117,8 @@ pub struct App {
     thumbs: photo::Thumbs,
     /// Для какой картинки уже предупредили о низком разрешении
     photo_warned: String,
+    /// Старт только с оверлеем (`--overlay`): до этого момента держим окно спрятанным
+    start_hidden_until: Option<std::time::Instant>,
 }
 
 impl App {
@@ -127,7 +132,13 @@ impl App {
         if settings.photo.path.is_empty() {
             settings.photo.path = settings.photo.library.first().cloned().unwrap_or_default();
         }
+        let overlay_only = launch::overlay_only_requested();
+        if overlay_only {
+            settings.overlay.enabled = true;
+            settings.hotkeys.tray = true;
+        }
         theme::install_fonts(&cc.egui_ctx);
+        launch::listen_for_show(cc.egui_ctx.clone());
         let ctx = cc.egui_ctx.clone();
         let hist = history_len(&settings);
         let collector = Collector::start(Duration::from_millis(settings.refresh_ms), hist, move || {
@@ -155,6 +166,7 @@ impl App {
             photo: Default::default(),
             thumbs: Default::default(),
             photo_warned: String::new(),
+            start_hidden_until: overlay_only.then(|| std::time::Instant::now() + Duration::from_secs(3)),
         }
     }
 }
@@ -221,7 +233,11 @@ impl App {
 
     fn handle_shell(&mut self, ctx: &egui::Context) {
         self.shell.set_hotkeys(&self.settings.hotkeys);
-        let events = self.shell.poll();
+        let mut events = self.shell.poll();
+        // Повторный запуск SysMon просит показать окно уже работающего
+        if launch::take_show_request() {
+            events.push(shell::ShellEvent::ShowWindow);
+        }
         for ev in &events {
             match ev {
                 shell::ShellEvent::ToggleOverlay => self.settings.overlay.enabled ^= true,
@@ -253,6 +269,22 @@ impl App {
 
         // Сворачивание в трей
         let minimized = ctx.input(|i| i.viewport().minimized).unwrap_or(false);
+        // Старт только с оверлеем: прячем окно в трей. Несколько секунд, потому что eframe
+        // сам показывает окно после первого кадра. Команды — только когда окно видно,
+        // иначе каждая команда вызывала бы новую перерисовку.
+        if let Some(until) = self.start_hidden_until {
+            if std::time::Instant::now() < until && !self.no_hide_until.is_some_and(|t| std::time::Instant::now() < t) {
+                self.hidden_to_tray = true;
+                let visible = ctx.input(|i| i.viewport().visible()).unwrap_or(true);
+                if !minimized || visible {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                }
+                ctx.request_repaint_after(Duration::from_millis(200));
+                return;
+            }
+            self.start_hidden_until = None;
+        }
         let grace = self.no_hide_until.is_some_and(|t| std::time::Instant::now() < t);
         if minimized && !grace && !self.hidden_to_tray && self.settings.hotkeys.minimize_to_tray && self.shell.tray_active() {
             self.hidden_to_tray = true;
@@ -582,7 +614,7 @@ impl eframe::App for App {
                             .on_hover_text("Без прав администратора не видны температура и мощность CPU, датчики платы и трафик по процессам.\nНажмите, чтобы перезапустить SysMon от имени администратора.")
                             .clicked()
                     {
-                        if let Err(e) = services::relaunch_as_admin() {
+                        if let Err(e) = launch::relaunch_elevated() {
                             self.ui.message = Some((e, ctx.input(|i| i.time)));
                         }
                     }
@@ -609,7 +641,7 @@ impl eframe::App for App {
         // Окна настроек
         if self.ui.show_settings {
             let mut open = true;
-            egui::Window::new("⛭ Настройки").open(&mut open).collapsible(false).default_width(470.0).default_height(620.0).default_pos(ctx.content_rect().center() - Vec2::new(235.0, 310.0)).show(&ctx, |ui| settings_ui(ui, &mut self.settings, self.shell.errors()));
+            egui::Window::new("⛭ Настройки").open(&mut open).collapsible(false).default_width(470.0).default_height(620.0).default_pos(ctx.content_rect().center() - Vec2::new(235.0, 310.0)).show(&ctx, |ui| settings_ui(ui, &mut self.settings, self.shell.errors(), &mut self.ui.launch));
             self.ui.show_settings = open;
         }
         if self.ui.show_photo_settings {
@@ -656,7 +688,7 @@ fn appearance_ui(ui: &mut egui::Ui, s: &mut Settings) {
     gallery::theme_gallery(ui, &mut s.theme, &mut s.accent, 128.0);
 }
 
-fn settings_ui(ui: &mut egui::Ui, s: &mut Settings, shell_errors: &[String]) {
+fn settings_ui(ui: &mut egui::Ui, s: &mut Settings, shell_errors: &[String], launch_ui: &mut launch::LaunchUi) {
     egui::ScrollArea::vertical().show(ui, |ui| {
         egui::CollapsingHeader::new("🎨 Оформление").default_open(true).show(ui, |ui| {
             appearance_ui(ui, s);
@@ -675,6 +707,11 @@ fn settings_ui(ui: &mut egui::Ui, s: &mut Settings, shell_errors: &[String]) {
                 ui.add(egui::Slider::new(&mut s.ui_scale, 0.6..=2.5));
             });
             ui.checkbox(&mut s.always_on_top, "Главное окно поверх всех");
+        });
+        egui::CollapsingHeader::new("Запуск и автозагрузка").default_open(true).show(ui, |ui| {
+            if launch::settings_ui(ui, launch_ui) {
+                s.hotkeys.tray = true;
+            }
         });
         egui::CollapsingHeader::new("Разделы в меню").default_open(true).show(ui, |ui| {
             let mut mv: Option<(usize, i32)> = None;
