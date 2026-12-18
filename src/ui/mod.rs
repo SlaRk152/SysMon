@@ -162,6 +162,7 @@ impl App {
             dragged_to: None,
             last_size: Vec2::ZERO,
             last_pos: None,
+            drag_pending: false,
         }));
         let shell = shell::Shell::new(&cc.egui_ctx, &settings.hotkeys);
         Self {
@@ -746,6 +747,11 @@ impl eframe::App for App {
 
         if self.settings.overlay.enabled {
             overlay::show(&ctx, &self.overlay, &state);
+        } else {
+            // Окно оверлея закрыто: при следующем включении позицию надо отправить заново
+            let mut o = self.overlay.lock();
+            o.last_pos = None;
+            o.drag_pending = false;
         }
         self.draw_toasts(&ctx);
     }

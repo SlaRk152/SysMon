@@ -18,7 +18,10 @@ pub struct OverlayShared {
     /// Новая позиция после перетаскивания (главное окно заберёт её в настройки)
     pub dragged_to: Option<[f32; 2]>,
     pub last_size: Vec2,
+    /// Куда оверлей поставлен последней командой. None — окно (пере)создаётся, позицию надо задать заново
     pub last_pos: Option<Pos2>,
+    /// Пользователь начал тянуть оверлей мышью: следующее смещение окна — это его перенос
+    pub drag_pending: bool,
 }
 
 pub type OverlayHandle = Arc<Mutex<OverlayShared>>;
@@ -131,12 +134,22 @@ fn draw(ui: &mut egui::Ui, ov: &OverlayHandle, state: &SharedState) {
     if !cfg.click_through {
         let r = ui.interact(resp.inner.rect, ui.scope_id().with("ov_drag"), egui::Sense::drag());
         if r.drag_started() {
+            g.drag_pending = true;
             ctx.send_viewport_cmd(ViewportCommand::StartDrag);
         }
-        if let Some(outer) = ctx.input(|i| i.viewport().outer_rect) {
-            if g.last_pos.map_or(false, |p| (p - outer.min).length() > 2.0) && !r.dragged() {
-                g.dragged_to = Some([outer.min.x, outer.min.y]);
-                g.last_pos = Some(outer.min);
+        // Запоминаем новое место, только если окно сдвинула мышь. Иначе только что созданное окно
+        // (Windows ставит его куда хочет, пока не дошла наша команда) считалось бы перетащенным,
+        // и оверлей при каждом включении уезжал бы из угла.
+        if g.drag_pending && !r.dragged() {
+            if let Some(outer) = ctx.input(|i| i.viewport().outer_rect) {
+                if g.last_pos.is_some_and(|p| (p - outer.min).length() > 2.0) {
+                    g.dragged_to = Some([outer.min.x, outer.min.y]);
+                    g.last_pos = Some(outer.min);
+                    g.drag_pending = false;
+                }
+            }
+            if ctx.input(|i| !i.pointer.any_down()) && ctx.input(|i| i.pointer.any_released()) {
+                g.drag_pending = false;
             }
         }
         r.on_hover_text("Перетащите, чтобы переместить. Включите «сквозной» режим в настройках оверлея, чтобы клики проходили в игру.");
