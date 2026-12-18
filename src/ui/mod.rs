@@ -112,6 +112,8 @@ pub struct App {
     no_hide_until: Option<std::time::Instant>,
     photo: photo::Loader,
     thumbs: photo::Thumbs,
+    /// Для какой картинки уже предупредили о низком разрешении
+    photo_warned: String,
 }
 
 impl App {
@@ -152,6 +154,7 @@ impl App {
             no_hide_until: None,
             photo: Default::default(),
             thumbs: Default::default(),
+            photo_warned: String::new(),
         }
     }
 }
@@ -184,14 +187,28 @@ impl App {
         theme::apply_pal(ctx, pal);
         widgets::set_series(Some(p.series(dark)));
         let screen = ctx.content_rect();
+        let area = egui::Rect::from_min_max(egui::pos2(screen.min.x + side_w, screen.min.y), screen.max);
+        let (cover, fit) = photo::layout(screen, area, &p, ps.frame(), ctx.pixels_per_point());
+        // Один раз на картинку: если она сильно растянута, подсказать
+        if self.photo_warned != p.path {
+            self.photo_warned = p.path.clone();
+            let q = photo::quality(&p, cover, fit, ctx.pixels_per_point());
+            if q.upscale > 2.0 {
+                self.ui.message = Some((
+                    format!("Фото маленькое ({}×{}) и растянуто в {:.1} раза, будет мыльным. Подробнее в «🖼 Обои и стекло»", p.px[0], p.px[1], q.upscale),
+                    ctx.input(|i| i.time),
+                ));
+            }
+        }
+        let lum = p.info.lum;
         let view = photo::View {
-            cover: photo::cover_rect(screen, p.aspect, ps.focus),
-            fit: ps.fit.then(|| photo::fit_rect(screen, p.aspect, ps.focus)),
+            cover,
+            fit,
             photo: p,
             dark,
             glass: ps.glass,
             local: ps.local_colors,
-            glass_tint: if dark { egui::Color32::from_gray(((1.0 - photo::scrim_alpha(true, ps.visibility)) * 255.0) as u8) } else { egui::Color32::WHITE },
+            glass_tint: if dark { egui::Color32::from_gray(((1.0 - photo::scrim_alpha(true, ps.visibility, lum)) * 255.0) as u8) } else { egui::Color32::WHITE },
         };
         let painter = ctx.layer_painter(egui::LayerId::background());
         photo::paint_background(&painter, screen, &view, ps.visibility);
@@ -799,6 +816,19 @@ fn photo_settings_ui(ui: &mut egui::Ui, ps: &mut crate::settings::PhotoSettings,
         } else if ps.path.is_empty() {
             ui.label(RichText::new("Выберите картинку (JPG, PNG, WebP) или перетащите её в окно SysMon. Цвета кнопок и графиков подберутся по фото.").weak());
         }
+        {
+            let ctx = ui.ctx().clone();
+            let r = ctx.content_rect().size() * ctx.pixels_per_point();
+            ui.label(
+                RichText::new(format!(
+                    "💡 Лучше всего смотрятся картинки не меньше окна: сейчас это {}×{} px. Обои для рабочего стола (2560×1440, 4K) подходят идеально, вертикальные фото лягут целиком.",
+                    r.x.round(),
+                    r.y.round()
+                ))
+                .size(11.5)
+                .weak(),
+            );
+        }
         egui::Grid::new("photo_grid").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
             ui.label("Подложка");
             ui.horizontal(|ui| {
@@ -813,14 +843,10 @@ fn photo_settings_ui(ui: &mut egui::Ui, ps: &mut crate::settings::PhotoSettings,
             ui.label("Плотность карточек");
             ui.add(egui::Slider::new(&mut ps.card_opacity, 0.0..=1.0).show_value(false));
             ui.end_row();
-            ui.label("Положение по X");
-            ui.add(egui::Slider::new(&mut ps.focus[0], 0.0..=1.0).show_value(false));
-            ui.end_row();
-            ui.label("Положение по Y");
-            ui.add(egui::Slider::new(&mut ps.focus[1], 0.0..=1.0).show_value(false));
-            ui.end_row();
         });
-        ui.checkbox(&mut ps.fit, "Фото целиком, без обрезки (по краям — размытое)");
+        if let Some(p) = loader.photo.clone().filter(|p| p.path == ps.path) {
+            frame_ui(ui, ps, &p);
+        }
         ui.horizontal(|ui| {
             use crate::settings::GlassStyle;
             ui.label("Стекло");
@@ -830,6 +856,103 @@ fn photo_settings_ui(ui: &mut egui::Ui, ps: &mut crate::settings::PhotoSettings,
         });
         ui.checkbox(&mut ps.local_colors, "Кнопки в цвет фото рядом с ними");
     });
+}
+
+/// Кадрирование: режим масштаба, превью окна (тянуть — сдвиг, колесо — масштаб), сброс
+fn frame_ui(ui: &mut egui::Ui, ps: &mut crate::settings::PhotoSettings, p: &photo::Photo) {
+    use crate::settings::{PhotoFrame, PhotoScale};
+    let ctx = ui.ctx().clone();
+    let pal = theme::pal(&ctx);
+    let mut f = ps.frame();
+    let screen = ctx.content_rect();
+    let side_w = 232.0;
+    let area = egui::Rect::from_min_max(egui::pos2(screen.min.x + side_w, screen.min.y), screen.max);
+    ui.add_space(6.0);
+    ui.label(RichText::new("Как фото лежит в окне").family(theme::semibold()));
+    let auto_txt = if photo::auto_is_fit(area, p.aspect) { "Авто (целиком)" } else { "Авто (заполнить)" };
+    ui.horizontal_wrapped(|ui| {
+        ui.selectable_value(&mut f.scale, PhotoScale::Auto, auto_txt).on_hover_text("Вертикальное фото в широком окне — целиком, остальные — на всё окно");
+        ui.selectable_value(&mut f.scale, PhotoScale::Fill, "Заполнить").on_hover_text("На всё окно, лишнее обрезается");
+        ui.selectable_value(&mut f.scale, PhotoScale::Fit, "Целиком").on_hover_text("Фото видно полностью, по краям — оно же, размытое");
+        ui.selectable_value(&mut f.scale, PhotoScale::Stretch, "Растянуть").on_hover_text("На всё окно без сохранения пропорций");
+        ui.selectable_value(&mut f.scale, PhotoScale::Center, "Как есть").on_hover_text("В исходном размере");
+    });
+    // Превью: уменьшенное окно с фото как оно ляжет
+    let w = ui.available_width().min(400.0);
+    let h = w * screen.height() / screen.width().max(1.0);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), egui::Sense::click_and_drag());
+    let s = w / screen.width().max(1.0);
+    let map = |r: egui::Rect| egui::Rect::from_min_size(rect.min + (r.min - screen.min) * s, r.size() * s);
+    let (cover, fit) = photo::layout(screen, area, p, f, ctx.pixels_per_point());
+    let full = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 0, egui::Color32::BLACK);
+    match fit {
+        Some(fr) => {
+            painter.add(egui::Shape::Rect(egui::epaint::RectShape::filled(map(cover), 0, egui::Color32::WHITE).with_texture(p.blur.id(), full)));
+            painter.add(egui::Shape::Rect(egui::epaint::RectShape::filled(map(fr), 0, egui::Color32::WHITE).with_texture(p.sharp.id(), full)));
+        }
+        None => {
+            painter.add(egui::Shape::Rect(egui::epaint::RectShape::filled(map(cover), 0, egui::Color32::WHITE).with_texture(p.sharp.id(), full)));
+        }
+    }
+    // Боковая панель и рамка окна
+    painter.rect_filled(egui::Rect::from_min_size(rect.min, Vec2::new(side_w * s, h)), 0, egui::Color32::from_black_alpha(90));
+    painter.rect_stroke(rect, 4, egui::Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
+    if resp.hovered() {
+        let g = painter.layout_no_wrap("тяните — сдвиг · Ctrl+колесо — масштаб".into(), egui::FontId::proportional(10.5), egui::Color32::WHITE);
+        let tr = egui::Rect::from_min_size(rect.right_bottom() - g.size() - Vec2::new(12.0, 10.0), g.size() + Vec2::new(8.0, 4.0));
+        painter.rect_filled(tr, 4, egui::Color32::from_black_alpha(150));
+        painter.galley(tr.min + Vec2::new(4.0, 2.0), g, egui::Color32::WHITE);
+    }
+    // Тянем: точка фото идёт за мышью
+    if resp.dragged() {
+        let d = resp.drag_delta() / s;
+        let (moving, within) = match fit {
+            Some(fr) => (fr, area),
+            None => (cover, screen),
+        };
+        let free = within.size() - moving.size();
+        for k in 0..2 {
+            if free[k].abs() > 1.0 {
+                f.focus[k] = (f.focus[k] + d[k] / free[k]).clamp(0.0, 1.0);
+            }
+        }
+    }
+    if resp.hovered() {
+        // Ctrl+колесо (или щипок на тачпаде) — масштаб; простое колесо прокручивает окно настроек
+        let z = ui.input(|i| i.zoom_delta());
+        if z != 1.0 {
+            f.zoom = (f.zoom * z).clamp(0.3, 6.0);
+        }
+    }
+    if resp.double_clicked() {
+        f = PhotoFrame { scale: f.scale, ..Default::default() };
+    }
+    ui.horizontal(|ui| {
+        ui.label("Масштаб");
+        ui.add(egui::Slider::new(&mut f.zoom, 0.3..=6.0).logarithmic(true).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)));
+        if ui.small_button("Сбросить").on_hover_text("Масштаб 100% и положение по умолчанию").clicked() {
+            f = PhotoFrame { scale: f.scale, ..Default::default() };
+        }
+    });
+    ui.label(RichText::new("Кадр запоминается для каждой картинки отдельно").size(11.0).weak());
+    // Подсказка о чёткости
+    let (cover, fit) = photo::layout(screen, area, p, f, ctx.pixels_per_point());
+    let q = photo::quality(p, cover, fit, ctx.pixels_per_point());
+    let size = format!("{}×{}", p.px[0], p.px[1]);
+    let (col, text) = if q.upscale <= 1.15 {
+        (pal.good, format!("✔ Чёткость отличная: фото {size}"))
+    } else if q.upscale <= 2.0 {
+        (pal.warn, format!("Фото {size} немного растянуто (в {:.1} раза), может быть чуть мягким. Идеально — от {}×{}.", q.upscale, q.need[0], q.need[1]))
+    } else {
+        (pal.bad, format!("⚠ Фото {size} растянуто в {:.1} раза и будет мыльным. Возьмите картинку от {}×{} или включите «Целиком» / «Как есть».", q.upscale, q.need[0], q.need[1]))
+    };
+    egui::Frame::NONE.fill(col.gamma_multiply(0.12)).corner_radius(6).inner_margin(egui::Margin::symmetric(8, 5)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.label(RichText::new(text).size(12.0).color(col));
+    });
+    ps.set_frame(f);
 }
 
 fn overlay_settings_ui(ui: &mut egui::Ui, s: &mut Settings, metrics: &[crate::model::Metric], filter: &mut String, profile_name: &mut String) {
