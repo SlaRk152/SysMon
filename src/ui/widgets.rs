@@ -488,3 +488,75 @@ pub fn masonry_n<'a>(ui: &mut Ui, n: usize, items: Vec<Box<dyn FnOnce(&mut Ui) +
         }
     });
 }
+
+/// Переключатель-«тумблер» (как в настройках Windows 11).
+pub fn toggle(ui: &mut Ui, on: &mut bool) -> egui::Response {
+    let size = Vec2::new(36.0, 20.0);
+    let (rect, mut resp) = ui.allocate_exact_size(size, Sense::click());
+    if resp.clicked() {
+        *on = !*on;
+        resp.mark_changed();
+    }
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, ui.is_enabled(), *on, ""));
+    if ui.is_rect_visible(rect) {
+        let pal = crate::ui::theme::pal(ui.ctx());
+        let t = ui.ctx().animate_bool_responsive(resp.id, *on);
+        let off_fill = if pal.dark { Color32::from_white_alpha(28) } else { Color32::from_black_alpha(28) };
+        let mut fill = off_fill.lerp_to_gamma(pal.accent, t);
+        if !ui.is_enabled() {
+            fill = fill.gamma_multiply(0.45);
+        }
+        let p = ui.painter();
+        let r = rect.height() / 2.0;
+        p.rect_filled(rect, r, fill);
+        if resp.hovered() {
+            p.rect_stroke(rect, r, Stroke::new(1.0, pal.accent.gamma_multiply(0.7)), egui::StrokeKind::Inside);
+        }
+        let x = egui::lerp((rect.left() + r)..=(rect.right() - r), t);
+        let knob = if t > 0.5 || pal.dark { Color32::WHITE } else { Color32::from_gray(250) };
+        p.circle_filled(Pos2::new(x, rect.center().y + 0.5), r - 3.0, Color32::from_black_alpha(40));
+        p.circle_filled(Pos2::new(x, rect.center().y), r - 3.5, knob);
+    }
+    resp
+}
+
+/// Строка настройки: название и пояснение слева, элемент управления справа.
+pub fn setting_row<R>(ui: &mut Ui, title: &str, hint: &str, control: impl FnOnce(&mut Ui) -> R) -> R {
+    let pal = crate::ui::theme::pal(ui.ctx());
+    // Справа — элемент, слева текст переносится в оставшееся место
+    let (_, out) = egui::Sides::new().shrink_left().spacing(16.0).show(
+        ui,
+        |ui| {
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 1.0;
+                ui.add(egui::Label::new(egui::RichText::new(title).color(pal.text)).wrap());
+                if !hint.is_empty() {
+                    ui.add(egui::Label::new(egui::RichText::new(hint).size(11.5).color(pal.dim)).wrap());
+                }
+            });
+        },
+        control,
+    );
+    ui.add_space(7.0);
+    out
+}
+
+/// Блок настроек: заголовок и рамка с мягкой заливкой.
+pub fn settings_section<R>(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let pal = crate::ui::theme::pal(ui.ctx());
+    ui.add_space(2.0);
+    ui.label(egui::RichText::new(title).size(12.5).family(crate::ui::theme::semibold()).color(pal.dim));
+    ui.add_space(2.0);
+    let r = egui::Frame::NONE
+        .fill(if pal.photo { pal.card2 } else { crate::ui::theme::mix(pal.card, pal.card2, 0.55) })
+        .stroke(Stroke::new(1.0, pal.border))
+        .corner_radius(crate::ui::theme::RADIUS_SM + 3)
+        .inner_margin(egui::Margin::symmetric(12, 10))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            add(ui)
+        })
+        .inner;
+    ui.add_space(10.0);
+    r
+}
