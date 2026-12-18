@@ -239,6 +239,29 @@ pub fn relaunch_elevated() -> Result<(), String> {
     super::services::relaunch_as_admin()
 }
 
+/// Настройка из командной строки (для установщика и проверки), без окна:
+/// `--setup-launch`, `--remove-launch`, `--setup-autostart app|overlay`, `--remove-autostart`.
+/// Итог пишется в `%LOCALAPPDATA%\SysMon\launch.log`. `None` — таких ключей нет.
+pub fn cli_setup() -> Option<i32> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let op = match args.first().map(String::as_str) {
+        Some("--setup-launch") => Op::EnableLaunch,
+        Some("--remove-launch") => Op::DisableLaunch,
+        Some("--setup-autostart") => Op::EnableAutostart(args.get(1).and_then(|m| StartMode::from_key(m)).unwrap_or(StartMode::App)),
+        Some("--remove-autostart") => Op::DisableAutostart,
+        _ => return None,
+    };
+    let r = run_op(op);
+    let line = match &r {
+        Ok(t) => format!("OK {t}\n"),
+        Err(e) => format!("ERROR {e}\n"),
+    };
+    if let Some(p) = Marker::path() {
+        let _ = std::fs::write(p.with_file_name("launch.log"), line);
+    }
+    Some(if r.is_ok() { 0 } else { 1 })
+}
+
 // ---------------------------------------------------------------------------
 // Действия
 // ---------------------------------------------------------------------------

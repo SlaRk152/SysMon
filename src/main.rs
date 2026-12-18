@@ -12,6 +12,9 @@ mod ui;
 fn main() -> eframe::Result {
     // Обычный запуск без прав администратора: если настроен запуск без UAC,
     // Планировщик запустит SysMon с правами, а этот процесс просто выходит.
+    if let Some(code) = ui::launch::cli_setup() {
+        std::process::exit(code);
+    }
     if ui::launch::relay_to_elevated_task() {
         return Ok(());
     }
