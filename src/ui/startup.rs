@@ -410,7 +410,7 @@ fn show_impl(ui: &mut Ui, st: &mut StartupState) {
                 .on_hover_text("Нужно для изменения записей HKLM и общей папки автозагрузки")
                 .clicked()
         {
-            if let Err(e) = super::services::relaunch_as_admin() {
+            if let Err(e) = super::launch::relaunch_elevated() {
                 st.set_status(e, true);
             }
         }

@@ -669,7 +669,7 @@ fn sensors(ui: &mut Ui, c: &mut PanelCtx) {
             ui.label("• Вентиляторы и напряжения материнской платы: запустите LibreHardwareMonitor или HWiNFO (Settings > Shared Memory Support), SysMon подхватит их сам.");
             if !crate::ui::services::is_elevated() {
                 if ui.button("🛡 Перезапустить от имени администратора").clicked() {
-                    if let Err(e) = crate::ui::services::relaunch_as_admin() {
+                    if let Err(e) = crate::ui::launch::relaunch_elevated() {
                         c.ui.message = Some((e, ui.ctx().input(|i| i.time)));
                     }
                 }

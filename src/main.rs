@@ -10,6 +10,11 @@ mod sources;
 mod ui;
 
 fn main() -> eframe::Result {
+    // Обычный запуск без прав администратора: если настроен запуск без UAC,
+    // Планировщик запустит SysMon с правами, а этот процесс просто выходит.
+    if ui::launch::relay_to_elevated_task() {
+        return Ok(());
+    }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("SysMon")
