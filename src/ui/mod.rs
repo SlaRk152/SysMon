@@ -111,6 +111,8 @@ pub struct App {
     no_hide_until: Option<std::time::Instant>,
     photo: photo::Loader,
     thumbs: photo::Thumbs,
+    /// Для какой картинки уже предупредили о низком разрешении
+    photo_warned: String,
 }
 
 impl App {
@@ -151,6 +153,7 @@ impl App {
             no_hide_until: None,
             photo: Default::default(),
             thumbs: Default::default(),
+            photo_warned: String::new(),
         }
     }
 }
@@ -177,6 +180,17 @@ impl App {
         let screen = ctx.content_rect();
         let area = egui::Rect::from_min_max(egui::pos2(screen.min.x + side_w, screen.min.y), screen.max);
         let (cover, fit) = photo::layout(screen, area, &p, ps.frame(), ctx.pixels_per_point());
+        // Один раз на картинку: если она сильно растянута, подсказать
+        if self.photo_warned != p.path {
+            self.photo_warned = p.path.clone();
+            let q = photo::quality(&p, cover, fit, ctx.pixels_per_point());
+            if q.upscale > 2.0 {
+                self.ui.message = Some((
+                    format!("Фото маленькое ({}×{}) и растянуто в {:.1} раза, будет мыльным. Подробнее в «🖼 Обои и стекло»", p.px[0], p.px[1], q.upscale),
+                    ctx.input(|i| i.time),
+                ));
+            }
+        }
         let lum = p.info.lum;
         let view = photo::View {
             cover,
@@ -778,6 +792,19 @@ fn photo_settings_ui(ui: &mut egui::Ui, ps: &mut crate::settings::PhotoSettings,
         } else if ps.path.is_empty() {
             ui.label(RichText::new("Выберите картинку (JPG, PNG, WebP) или перетащите её в окно SysMon. Цвета кнопок и графиков подберутся по фото.").weak());
         }
+        {
+            let ctx = ui.ctx().clone();
+            let r = ctx.content_rect().size() * ctx.pixels_per_point();
+            ui.label(
+                RichText::new(format!(
+                    "💡 Лучше всего смотрятся картинки не меньше окна: сейчас это {}×{} px. Обои для рабочего стола (2560×1440, 4K) подходят идеально, вертикальные фото лягут целиком.",
+                    r.x.round(),
+                    r.y.round()
+                ))
+                .size(11.5)
+                .weak(),
+            );
+        }
         egui::Grid::new("photo_grid").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
             ui.label("Подложка");
             ui.horizontal(|ui| {
@@ -886,6 +913,21 @@ fn frame_ui(ui: &mut egui::Ui, ps: &mut crate::settings::PhotoSettings, p: &phot
         }
     });
     ui.label(RichText::new("Кадр запоминается для каждой картинки отдельно").size(11.0).weak());
+    // Подсказка о чёткости
+    let (cover, fit) = photo::layout(screen, area, p, f, ctx.pixels_per_point());
+    let q = photo::quality(p, cover, fit, ctx.pixels_per_point());
+    let size = format!("{}×{}", p.px[0], p.px[1]);
+    let (col, text) = if q.upscale <= 1.15 {
+        (pal.good, format!("✔ Чёткость отличная: фото {size}"))
+    } else if q.upscale <= 2.0 {
+        (pal.warn, format!("Фото {size} немного растянуто (в {:.1} раза), может быть чуть мягким. Идеально — от {}×{}.", q.upscale, q.need[0], q.need[1]))
+    } else {
+        (pal.bad, format!("⚠ Фото {size} растянуто в {:.1} раза и будет мыльным. Возьмите картинку от {}×{} или включите «Целиком» / «Как есть».", q.upscale, q.need[0], q.need[1]))
+    };
+    egui::Frame::NONE.fill(col.gamma_multiply(0.12)).corner_radius(6).inner_margin(egui::Margin::symmetric(8, 5)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.label(RichText::new(text).size(12.0).color(col));
+    });
     ps.set_frame(f);
 }
 

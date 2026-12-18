@@ -710,6 +710,21 @@ pub fn layout(screen: Rect, area: Rect, p: &Photo, f: crate::settings::PhotoFram
     }
 }
 
+/// Качество фото на экране
+pub struct Quality {
+    /// Во сколько раз фото растянуто (1 — пиксель в пиксель)
+    pub upscale: f32,
+    /// Сколько пикселей нужно для идеальной чёткости
+    pub need: [u32; 2],
+}
+
+/// Насколько растянуто чёткое фото при текущем кадре
+pub fn quality(p: &Photo, cover: Rect, fit: Option<Rect>, ppp: f32) -> Quality {
+    let shown = fit.unwrap_or(cover).size() * ppp;
+    let up = (shown.x / p.px[0].max(1) as f32).max(shown.y / p.px[1].max(1) as f32);
+    Quality { upscale: up, need: [shown.x.round() as u32, shown.y.round() as u32] }
+}
+
 /// Режим, который выбрал бы «Авто», — для подписи в настройках
 pub fn auto_is_fit(area: Rect, aspect: f32) -> bool {
     let wa = area.width() / area.height().max(1.0);
