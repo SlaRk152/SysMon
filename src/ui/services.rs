@@ -92,8 +92,8 @@ pub const STATE_RUNNING: u32 = 4;
 
 fn state_color(state: u32) -> Option<Color32> {
     match state {
-        STATE_RUNNING => Some(Color32::from_rgb(110, 220, 120)),
-        2 | 3 | 5 | 6 => Some(Color32::from_rgb(255, 200, 60)),
+        STATE_RUNNING => Some(crate::ui::widgets::GOOD()),
+        2 | 3 | 5 | 6 => Some(crate::ui::widgets::WARN()),
         _ => None,
     }
 }
@@ -375,7 +375,7 @@ fn show_impl(ui: &mut Ui, st: &mut ServicesState) {
     if let Some((text, err, t)) = &st.status {
         if t.elapsed() < Duration::from_secs(15) {
             let rt = RichText::new(text);
-            ui.label(if *err { rt.color(Color32::from_rgb(255, 110, 110)) } else { rt.color(Color32::from_rgb(110, 220, 120)) });
+            ui.label(if *err { rt.color(crate::ui::widgets::BAD()) } else { rt.color(crate::ui::widgets::GOOD()) });
         }
     }
 

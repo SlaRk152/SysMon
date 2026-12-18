@@ -15,6 +15,21 @@ fn series(i: usize, def: Color32) -> Color32 {
     SERIES.read().map(|s| s[i]).unwrap_or(def)
 }
 
+/// Цвета состояний темы: норма, предупреждение, критично.
+static STATUS: parking_lot::RwLock<[Color32; 3]> =
+    parking_lot::RwLock::new([Color32::from_rgb(110, 220, 120), Color32::from_rgb(255, 200, 60), Color32::from_rgb(255, 80, 80)]);
+
+pub fn set_status(c: [Color32; 3]) {
+    *STATUS.write() = c;
+}
+
+#[allow(non_snake_case)]
+pub fn GOOD() -> Color32 { STATUS.read()[0] }
+#[allow(non_snake_case)]
+pub fn WARN() -> Color32 { STATUS.read()[1] }
+#[allow(non_snake_case)]
+pub fn BAD() -> Color32 { STATUS.read()[2] }
+
 #[allow(non_snake_case)]
 pub fn ACCENT() -> Color32 { series(7, Color32::from_rgb(96, 205, 255)) }
 #[allow(non_snake_case)]
@@ -50,24 +65,23 @@ impl Thresholds {
             _ => return None,
         };
         Some(if v >= c {
-            Color32::from_rgb(255, 80, 80)
+            BAD()
         } else if v >= w {
-            Color32::from_rgb(255, 200, 60)
+            WARN()
         } else {
-            Color32::from_rgb(110, 220, 120)
+            GOOD()
         })
     }
 }
 
-/// Градиент как в btop: зелёный > жёлтый > красный по доле 0..1
+/// Градиент как в btop: норма > предупреждение > критично по доле 0..1 (в цветах темы)
 pub fn heat(frac: f32) -> Color32 {
     let f = frac.clamp(0.0, 1.0);
+    let [g, w, b] = *STATUS.read();
     if f < 0.5 {
-        let t = f / 0.5;
-        Color32::from_rgb((80.0 + 175.0 * t) as u8, 210, 90)
+        crate::ui::theme::mix(g, w, f / 0.5)
     } else {
-        let t = (f - 0.5) / 0.5;
-        Color32::from_rgb(255, (210.0 - 140.0 * t) as u8, (90.0 - 30.0 * t) as u8)
+        crate::ui::theme::mix(w, b, (f - 0.5) / 0.5)
     }
 }
 
@@ -83,7 +97,14 @@ pub fn paint_graph(ui: &Ui, rect: Rect, data: Option<&VecDeque<f32>>, max: Optio
     let pal = crate::ui::theme::pal(ui.ctx());
     let p = ui.painter_at(rect.expand(1.0));
     let rounding = if rect.height() > 30.0 { 8.0 } else { 4.0 };
-    p.rect_filled(rect, rounding, if pal.dark { Color32::from_black_alpha(45) } else { Color32::from_black_alpha(8) });
+    let well = if pal.photo {
+        if pal.dark { Color32::from_black_alpha(45) } else { Color32::from_black_alpha(8) }
+    } else if pal.dark {
+        crate::ui::theme::mix(pal.card, pal.bg, 0.55)
+    } else {
+        crate::ui::theme::mix(pal.card, pal.card2, 0.6)
+    };
+    p.rect_filled(rect, rounding, well);
     if grid {
         for i in 1..4 {
             let y = rect.top() + rect.height() * i as f32 / 4.0;
@@ -199,8 +220,14 @@ fn card_impl<R>(ui: &mut Ui, fill_all: bool, add: impl FnOnce(&mut Ui) -> R) -> 
     });
     let old = local.map(|lp| theme::set_pal(ui.ctx(), lp));
     let mut shine_idx = None;
+    let shadow = if pal.photo {
+        egui::Shadow::NONE
+    } else {
+        egui::Shadow { offset: [0, 2], blur: 12, spread: 0, color: Color32::from_black_alpha(if pal.dark { 50 } else { 16 }) }
+    };
     let r = egui::Frame::NONE
         .fill(pal.card)
+        .shadow(shadow)
         .stroke(Stroke::new(1.0, pal.border))
         .corner_radius(theme::RADIUS)
         .inner_margin(theme::CARD_PAD)
@@ -270,7 +297,7 @@ pub fn ring(ui: &mut Ui, frac: f32, color: Color32, center_text: &str, sub: &str
             c + Vec2::new(a.cos(), a.sin()) * r
         }).collect()
     };
-    p.add(Shape::line(arc(a0, a0 + sweep), Stroke::new(thick, pal.card2)));
+    p.add(Shape::line(arc(a0, a0 + sweep), Stroke::new(thick, crate::ui::theme::mix(pal.card2, color, 0.14))));
     let f = frac.clamp(0.0, 1.0);
     if f > 0.002 {
         p.add(Shape::line(arc(a0, a0 + sweep * f), Stroke::new(thick, color)));

@@ -2,6 +2,7 @@
 
 pub mod alerts_page;
 pub mod connections;
+pub mod gallery;
 pub mod overlay;
 pub mod panels;
 pub mod photo;
@@ -164,9 +165,17 @@ impl App {
         let ps = &self.settings.photo;
         let loaded = if self.settings.theme == theme::Theme::Photo { self.photo.ensure(ctx, &ps.path) } else { None };
         let Some(p) = loaded else {
-            self.settings.theme.apply(ctx);
-            widgets::set_series(None);
+            let t = self.settings.theme;
+            let mut pal = t.pal();
+            let mut series = t.series();
+            if let Some([r, g, b]) = self.settings.accent {
+                pal.accent = egui::Color32::from_rgb(r, g, b);
+                series[7] = pal.accent;
+            }
+            theme::apply_pal(ctx, pal);
+            widgets::set_series(Some(series));
             photo::set_view(ctx, None);
+            paint_backdrop(ctx, &pal, side_w);
             return None;
         };
         let dark = match ps.tone {
@@ -383,7 +392,8 @@ impl eframe::App for App {
         let th = thresholds(&self.settings);
 
         let pal = theme::pal(&ctx);
-        let bg_fill = if pal.photo { egui::Color32::TRANSPARENT } else { pal.bg };
+        // Фон рисуется заранее (фото или мягкий градиент темы), панели прозрачные
+        let bg_fill = egui::Color32::TRANSPARENT;
         let nav_pal = match &view {
             Some(v) => v.local_pal(pal, egui::Rect::from_min_size(ctx.content_rect().min, Vec2::new(side_w, ctx.content_rect().height() * 0.5))),
             None => pal,
@@ -479,6 +489,17 @@ impl eframe::App for App {
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.toggle_value(&mut self.settings.always_on_top, "📌").on_hover_text("Окно поверх всех");
+                    egui::containers::menu::MenuButton::new("🎨 Тема")
+                        .config(egui::containers::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside))
+                        .ui(ui, |ui| {
+                        ui.set_width(452.0);
+                        let h = (ctx.content_rect().height() - 110.0).max(240.0);
+                        egui::ScrollArea::vertical().min_scrolled_height(h).max_height(h).show(ui, |ui| {
+                            appearance_ui(ui, &mut self.settings);
+                        });
+                    })
+                    .0
+                    .on_hover_text("Тема оформления");
                     egui::ComboBox::from_id_salt("refresh")
                         .width(78.0)
                         .selected_text(format!("⏱ {:.1} с", self.settings.refresh_ms as f32 / 1000.0))
@@ -588,7 +609,7 @@ impl eframe::App for App {
         // Окна настроек
         if self.ui.show_settings {
             let mut open = true;
-            egui::Window::new("⛭ Настройки").open(&mut open).collapsible(false).default_width(440.0).default_height(560.0).default_pos(ctx.content_rect().center() - Vec2::new(220.0, 280.0)).show(&ctx, |ui| settings_ui(ui, &mut self.settings, self.shell.errors()));
+            egui::Window::new("⛭ Настройки").open(&mut open).collapsible(false).default_width(470.0).default_height(620.0).default_pos(ctx.content_rect().center() - Vec2::new(235.0, 310.0)).show(&ctx, |ui| settings_ui(ui, &mut self.settings, self.shell.errors()));
             self.ui.show_settings = open;
         }
         if self.ui.show_photo_settings {
@@ -624,8 +645,22 @@ impl eframe::App for App {
     }
 }
 
+/// Тема и акцент: галерея превью и выбор цвета.
+fn appearance_ui(ui: &mut egui::Ui, s: &mut Settings) {
+    if s.theme != theme::Theme::Photo {
+        gallery::accent_picker(ui, s.theme, &mut s.accent);
+        ui.add_space(4.0);
+    } else {
+        ui.label(RichText::new("Картинки, яркость и стекло — кнопка «🖼 Обои и стекло» в меню слева").weak());
+    }
+    gallery::theme_gallery(ui, &mut s.theme, &mut s.accent, 128.0);
+}
+
 fn settings_ui(ui: &mut egui::Ui, s: &mut Settings, shell_errors: &[String]) {
     egui::ScrollArea::vertical().show(ui, |ui| {
+        egui::CollapsingHeader::new("🎨 Оформление").default_open(true).show(ui, |ui| {
+            appearance_ui(ui, s);
+        });
         egui::CollapsingHeader::new("Общие").default_open(true).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label("Интервал обновления, мс");
@@ -639,17 +674,6 @@ fn settings_ui(ui: &mut egui::Ui, s: &mut Settings, shell_errors: &[String]) {
                 ui.label("Масштаб интерфейса");
                 ui.add(egui::Slider::new(&mut s.ui_scale, 0.6..=2.5));
             });
-            ui.horizontal(|ui| {
-                ui.label("Тема");
-                egui::ComboBox::from_id_salt("theme").selected_text(s.theme.title()).show_ui(ui, |ui| {
-                    for t in theme::Theme::ALL {
-                        ui.selectable_value(&mut s.theme, t, t.title());
-                    }
-                });
-            });
-            if s.theme == theme::Theme::Photo {
-                ui.label(RichText::new("Картинки, яркость и стекло — кнопка «🖼 Обои и стекло» в меню слева").weak());
-            }
             ui.checkbox(&mut s.always_on_top, "Главное окно поверх всех");
         });
         egui::CollapsingHeader::new("Разделы в меню").default_open(true).show(ui, |ui| {
@@ -681,7 +705,7 @@ fn settings_ui(ui: &mut egui::Ui, s: &mut Settings, shell_errors: &[String]) {
         egui::CollapsingHeader::new("Горячие клавиши и трей").show(ui, |ui| {
             shell::hotkey_settings_ui(ui, &mut s.hotkeys);
             for e in shell_errors {
-                ui.colored_label(egui::Color32::from_rgb(240, 90, 90), e);
+                ui.colored_label(crate::ui::widgets::BAD(), e);
             }
         });
         egui::CollapsingHeader::new("Пороги подсветки").show(ui, |ui| {
@@ -1067,6 +1091,24 @@ impl App {
     }
 }
 
+/// Фон окна для обычных тем: сверху лёгкое свечение в цвете акцента, книзу — цвет фона.
+fn paint_backdrop(ctx: &egui::Context, pal: &theme::Pal, side_w: f32) {
+    let screen = ctx.content_rect();
+    let area = egui::Rect::from_min_max(egui::pos2(screen.left() + side_w, screen.top()), screen.max);
+    let painter = ctx.layer_painter(egui::LayerId::background());
+    painter.rect_filled(screen, 0.0, pal.bg);
+    let glow = theme::mix(pal.bg, pal.accent, if pal.dark { 0.075 } else { 0.06 });
+    let mid = egui::pos2(area.right(), area.top() + area.height() * 0.55);
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(area.left_top(), glow);
+    mesh.colored_vertex(area.right_top(), glow);
+    mesh.colored_vertex(egui::pos2(area.left(), mid.y), pal.bg);
+    mesh.colored_vertex(mid, pal.bg);
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(1, 3, 2);
+    painter.add(egui::Shape::mesh(mesh));
+}
+
 /// Логотип: скруглённый квадрат со столбиками.
 fn logo(ui: &mut egui::Ui, size: f32, accent: egui::Color32) {
     let (r, _) = ui.allocate_exact_size(Vec2::splat(size), egui::Sense::hover());
@@ -1097,7 +1139,7 @@ fn nav_item(ui: &mut egui::Ui, pal: &theme::Pal, k: PanelKind, selected: bool, s
     let p = ui.painter();
     let hovered = resp.hovered();
     if selected || hovered {
-        p.rect_filled(rect, 6.0, if selected { pal.card2 } else { pal.card.gamma_multiply(0.7) });
+        p.rect_filled(rect, 8.0, nav_fill(pal, selected));
     }
     if selected {
         let bar = egui::Rect::from_center_size(egui::pos2(rect.left() + 2.0, rect.center().y), Vec2::new(3.0, h * 0.42));
@@ -1120,12 +1162,22 @@ fn nav_item(ui: &mut egui::Ui, pal: &theme::Pal, k: PanelKind, selected: bool, s
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+/// Подложка пункта меню: выбранный — с оттенком акцента, при наведении — мягкая.
+fn nav_fill(pal: &theme::Pal, selected: bool) -> egui::Color32 {
+    match (selected, pal.photo) {
+        (true, true) => pal.card2,
+        (false, true) => pal.card.gamma_multiply(0.7),
+        (true, false) => theme::mix(pal.card, pal.accent, if pal.dark { 0.16 } else { 0.12 }),
+        (false, false) => theme::mix(pal.side, pal.card2, 0.7),
+    }
+}
+
 /// Кнопка в нижней части боковой панели.
 fn nav_button(ui: &mut egui::Ui, pal: &theme::Pal, icon: &str, title: &str, active: bool) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 34.0), egui::Sense::click());
     let p = ui.painter();
     if active || resp.hovered() {
-        p.rect_filled(rect, 6.0, if active { pal.card2 } else { pal.card.gamma_multiply(0.7) });
+        p.rect_filled(rect, 8.0, nav_fill(pal, active));
     }
     p.text(egui::pos2(rect.left() + 20.0, rect.center().y), egui::Align2::CENTER_CENTER, icon, egui::FontId::proportional(15.0), if active { pal.accent } else { pal.dim });
     p.text(egui::pos2(rect.left() + 38.0, rect.center().y), egui::Align2::LEFT_CENTER, title, egui::FontId::proportional(13.5), pal.text);

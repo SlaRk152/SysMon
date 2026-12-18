@@ -539,15 +539,15 @@ pub fn hotkey_settings_ui(ui: &mut egui::Ui, hk: &mut HotkeySettings) -> bool {
                     Ok(Some(h)) => {
                         let dup = parsed.iter().enumerate().any(|(j, p)| j != i && *p == Some(h.id()));
                         if dup {
-                            ui.colored_label(egui::Color32::from_rgb(255, 190, 70), "⚠ повтор");
+                            ui.colored_label(crate::ui::widgets::WARN(), "⚠ повтор");
                         } else if h.mods.is_empty() {
-                            ui.colored_label(egui::Color32::from_rgb(255, 190, 70), "⚠ без модификатора").on_hover_text("Клавиша без Ctrl/Alt/Shift перестанет работать в других программах");
+                            ui.colored_label(crate::ui::widgets::WARN(), "⚠ без модификатора").on_hover_text("Клавиша без Ctrl/Alt/Shift перестанет работать в других программах");
                         } else {
-                            ui.colored_label(egui::Color32::from_rgb(90, 200, 120), "✔");
+                            ui.colored_label(crate::ui::widgets::GOOD(), "✔");
                         }
                     }
                     Err(e) => {
-                        ui.colored_label(egui::Color32::from_rgb(240, 90, 90), "✖ ошибка").on_hover_text(e);
+                        ui.colored_label(crate::ui::widgets::BAD(), "✖ ошибка").on_hover_text(e);
                     }
                 }
                 ui.end_row();
