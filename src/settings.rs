@@ -158,6 +158,41 @@ pub struct Settings {
     pub hotkeys: crate::ui::shell::HotkeySettings,
     /// Тема «Своё фото»
     pub photo: PhotoSettings,
+    /// Подсказка «SysMon работает в трее» уже показана
+    pub tray_hint_shown: bool,
+    /// Вид главного окна: обычный или в стиле btop
+    pub ui_mode: UiMode,
+    pub btop: BtopSettings,
+}
+
+/// Вид главного окна
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum UiMode {
+    /// Меню слева, разделы, карточки
+    #[default]
+    Classic,
+    /// Всё на одном экране, как в btop: графики CPU, памяти, сети, дисков, GPU и процессы
+    Btop,
+}
+
+/// Какие блоки показывать в режиме btop
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BtopSettings {
+    pub cpu: bool,
+    pub mem: bool,
+    pub disks: bool,
+    pub net: bool,
+    pub gpu: bool,
+    pub procs: bool,
+    /// Графики из точек-ячеек (как в терминале) или сплошные
+    pub cells: bool,
+}
+
+impl Default for BtopSettings {
+    fn default() -> Self {
+        Self { cpu: true, mem: true, disks: true, net: true, gpu: true, procs: true, cells: true }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -322,6 +357,9 @@ impl Default for Settings {
             crit_temp: 90.0,
             hotkeys: Default::default(),
             photo: Default::default(),
+            tray_hint_shown: false,
+            ui_mode: Default::default(),
+            btop: Default::default(),
         }
     }
 }

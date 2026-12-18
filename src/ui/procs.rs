@@ -25,7 +25,7 @@ pub enum SortBy {
     Conns,
 }
 
-fn cmp(a: &ProcInfo, b: &ProcInfo, by: SortBy) -> std::cmp::Ordering {
+pub fn cmp(a: &ProcInfo, b: &ProcInfo, by: SortBy) -> std::cmp::Ordering {
     use std::cmp::Ordering::Equal;
     match by {
         SortBy::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),

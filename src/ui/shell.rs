@@ -53,6 +53,8 @@ pub struct HotkeySettings {
     pub tray: bool,
     /// Сворачивать в трей (скрывать окно при сворачивании)
     pub minimize_to_tray: bool,
+    /// Крестик прячет окно в трей (оверлей продолжает работать), выход — из меню значка
+    pub close_to_tray: bool,
 }
 
 impl Default for HotkeySettings {
@@ -65,6 +67,7 @@ impl Default for HotkeySettings {
             enabled: true,
             tray: true,
             minimize_to_tray: false,
+            close_to_tray: true,
         }
     }
 }
@@ -557,15 +560,23 @@ pub fn hotkey_settings_ui(ui: &mut egui::Ui, hk: &mut HotkeySettings) -> bool {
     ui.data_mut(|d| d.insert_temp(rec_id, recording));
     ui.label(egui::RichText::new("Формат: Ctrl+Shift+O, Alt+F9, Ctrl+Alt+Num1. Пустое поле — без сочетания.").small().weak());
 
-    ui.add_space(4.0);
-    changed |= ui.checkbox(&mut hk.tray, "Значок в трее").changed();
-    ui.add_enabled_ui(hk.tray, |ui| {
-        changed |= ui
-            .checkbox(&mut hk.minimize_to_tray, "Сворачивать в трей")
-            .on_hover_text("При сворачивании окно прячется; вернуть — щелчком по значку или горячей клавишей")
-            .changed();
-    });
     changed
+}
+
+/// Значок в трее, сворачивание и закрытие в трей — переключателями.
+pub fn tray_settings_ui(ui: &mut egui::Ui, hk: &mut HotkeySettings) {
+    use crate::ui::widgets::setting_row;
+    setting_row(ui, "Значок в трее", "Подсказка значка показывает CPU и RAM, меню — оверлей и выход", |ui| {
+        crate::ui::widgets::toggle(ui, &mut hk.tray);
+    });
+    ui.add_enabled_ui(hk.tray, |ui| {
+        setting_row(ui, "Крестик сворачивает в трей", "Окно прячется, оверлей и уведомления продолжают работать. Выйти — «Выход» в меню значка", |ui| {
+            crate::ui::widgets::toggle(ui, &mut hk.close_to_tray);
+        });
+        setting_row(ui, "Сворачивать в трей", "Кнопка «свернуть» тоже убирает окно с панели задач", |ui| {
+            crate::ui::widgets::toggle(ui, &mut hk.minimize_to_tray);
+        });
+    });
 }
 
 /// Ловит нажатие клавиши с модификаторами в окне egui и превращает в строку вида «Ctrl+Shift+O».
