@@ -15,6 +15,15 @@ fn main() -> eframe::Result {
     if let Some(code) = ui::launch::cli_setup() {
         std::process::exit(code);
     }
+    // Один экземпляр: повторный запуск показывает окно уже работающего SysMon
+    if !ui::launch::acquire_instance() {
+        // Без прав администратора уже работающему SysMon с правами не достучаться —
+        // тогда пусть это сделает процесс, запущенный из задачи
+        if !ui::launch::relay_to_elevated_task() {
+            ui::launch::notify_running_instance();
+        }
+        return Ok(());
+    }
     if ui::launch::relay_to_elevated_task() {
         return Ok(());
     }

@@ -219,6 +219,8 @@ pub fn relay_to_elevated_task() -> bool {
         if !same_path(&m.launch, &current_exe()) {
             return false;
         }
+        // Новый процесс из задачи должен сам стать единственным экземпляром
+        release_instance();
         sys::schtasks(&["/run", "/tn", TASK_LAUNCH]).is_ok()
     }
     #[cfg(not(windows))]
@@ -227,16 +229,76 @@ pub fn relay_to_elevated_task() -> bool {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Один экземпляр
+// ---------------------------------------------------------------------------
+
+const INSTANCE_MUTEX: &str = r"Local\SysMon.Instance";
+const SHOW_EVENT: &str = r"Local\SysMon.ShowWindow";
+
+static SHOW_REQUESTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Захватить «место» единственного экземпляра. `false` — SysMon уже запущен.
+pub fn acquire_instance() -> bool {
+    #[cfg(windows)]
+    {
+        sys::acquire_instance()
+    }
+    #[cfg(not(windows))]
+    {
+        true
+    }
+}
+
+/// Отпустить место (перед тем как передать запуск задаче Планировщика).
+fn release_instance() {
+    #[cfg(windows)]
+    sys::release_instance();
+}
+
+/// Уже запущенный SysMon: попросить его показать главное окно.
+/// При старте из автозагрузки ничего не делаем — просто тихо выходим.
+pub fn notify_running_instance() {
+    #[cfg(windows)]
+    {
+        if std::env::args().skip(1).any(|a| a == ARG_AUTOSTART) {
+            return;
+        }
+        sys::signal_show();
+    }
+}
+
+/// В первом экземпляре: ждать просьбы показать окно от следующих запусков.
+pub fn listen_for_show(ctx: egui::Context) {
+    #[cfg(windows)]
+    sys::listen_show(move || {
+        SHOW_REQUESTED.store(true, std::sync::atomic::Ordering::SeqCst);
+        ctx.request_repaint();
+    });
+}
+
+/// Был ли запрос показать окно (сбрасывает флаг).
+pub fn take_show_request() -> bool {
+    SHOW_REQUESTED.swap(false, std::sync::atomic::Ordering::SeqCst)
+}
+
 /// Перезапуск от администратора: через задачу без UAC, если она есть, иначе обычный «runas».
 pub fn relaunch_elevated() -> Result<(), String> {
     #[cfg(windows)]
     {
         let m = Marker::load();
-        if same_path(&m.launch, &current_exe()) && sys::schtasks(&["/run", "/tn", TASK_LAUNCH]).is_ok() {
-            std::process::exit(0);
+        if same_path(&m.launch, &current_exe()) {
+            release_instance();
+            if sys::schtasks(&["/run", "/tn", TASK_LAUNCH]).is_ok() {
+                std::process::exit(0);
+            }
+            acquire_instance();
         }
     }
-    super::services::relaunch_as_admin()
+    release_instance();
+    let r = super::services::relaunch_as_admin();
+    acquire_instance();
+    r
 }
 
 /// Настройка из командной строки (для установщика и проверки), без окна:
@@ -473,6 +535,77 @@ mod sys {
     use windows::core::{w, HSTRING, PCWSTR};
 
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    use std::sync::atomic::{AtomicIsize, Ordering};
+    use windows::Win32::Foundation::HANDLE;
+
+    static MUTEX: AtomicIsize = AtomicIsize::new(0);
+
+    pub fn acquire_instance() -> bool {
+        use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
+        use windows::Win32::System::Threading::CreateMutexW;
+        if MUTEX.load(Ordering::SeqCst) != 0 {
+            return true;
+        }
+        let name = HSTRING::from(super::INSTANCE_MUTEX);
+        unsafe {
+            match CreateMutexW(None, false, &name) {
+                Ok(h) => {
+                    if GetLastError() == ERROR_ALREADY_EXISTS {
+                        let _ = windows::Win32::Foundation::CloseHandle(h);
+                        false
+                    } else {
+                        MUTEX.store(h.0 as isize, Ordering::SeqCst);
+                        true
+                    }
+                }
+                // Мьютекс есть, но создан процессом с правами администратора
+                Err(_) => false,
+            }
+        }
+    }
+
+    pub fn release_instance() {
+        let h = MUTEX.swap(0, Ordering::SeqCst);
+        if h != 0 {
+            unsafe {
+                let _ = windows::Win32::Foundation::CloseHandle(HANDLE(h as *mut core::ffi::c_void));
+            }
+        }
+    }
+
+    pub fn signal_show() {
+        use windows::Win32::System::Threading::{OpenEventW, SetEvent, EVENT_MODIFY_STATE};
+        use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, SetForegroundWindow, ShowWindow, SW_RESTORE, SW_SHOW};
+        let name = HSTRING::from(super::SHOW_EVENT);
+        unsafe {
+            if let Ok(h) = OpenEventW(EVENT_MODIFY_STATE, false, &name) {
+                let _ = SetEvent(h);
+                let _ = windows::Win32::Foundation::CloseHandle(h);
+                return;
+            }
+            // Запасной путь: найти окно по заголовку
+            if let Ok(w) = FindWindowW(PCWSTR::null(), w!("SysMon")) {
+                let _ = ShowWindow(w, SW_SHOW);
+                let _ = ShowWindow(w, SW_RESTORE);
+                let _ = SetForegroundWindow(w);
+            }
+        }
+    }
+
+    pub fn listen_show(on_show: impl Fn() + Send + 'static) {
+        use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject, INFINITE};
+        let name = HSTRING::from(super::SHOW_EVENT);
+        let Ok(h) = (unsafe { CreateEventW(None, false, false, &name) }) else { return };
+        let raw = h.0 as isize;
+        std::thread::spawn(move || loop {
+            let r = unsafe { WaitForSingleObject(HANDLE(raw as *mut core::ffi::c_void), INFINITE) };
+            if r.0 != 0 {
+                return;
+            }
+            on_show();
+        });
+    }
 
     fn schtasks_exe() -> String {
         let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());

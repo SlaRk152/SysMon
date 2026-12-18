@@ -138,6 +138,7 @@ impl App {
             settings.hotkeys.tray = true;
         }
         theme::install_fonts(&cc.egui_ctx);
+        launch::listen_for_show(cc.egui_ctx.clone());
         let ctx = cc.egui_ctx.clone();
         let hist = history_len(&settings);
         let collector = Collector::start(Duration::from_millis(settings.refresh_ms), hist, move || {
@@ -232,7 +233,11 @@ impl App {
 
     fn handle_shell(&mut self, ctx: &egui::Context) {
         self.shell.set_hotkeys(&self.settings.hotkeys);
-        let events = self.shell.poll();
+        let mut events = self.shell.poll();
+        // Повторный запуск SysMon просит показать окно уже работающего
+        if launch::take_show_request() {
+            events.push(shell::ShellEvent::ShowWindow);
+        }
         for ev in &events {
             match ev {
                 shell::ShellEvent::ToggleOverlay => self.settings.overlay.enabled ^= true,
