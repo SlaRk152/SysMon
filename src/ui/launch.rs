@@ -576,9 +576,11 @@ mod sys {
 
     pub fn signal_show() {
         use windows::Win32::System::Threading::{OpenEventW, SetEvent, EVENT_MODIFY_STATE};
-        use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, SetForegroundWindow, ShowWindow, SW_RESTORE, SW_SHOW};
+        use windows::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, FindWindowW, SetForegroundWindow, ShowWindow, ASFW_ANY, SW_RESTORE, SW_SHOW};
         let name = HSTRING::from(super::SHOW_EVENT);
         unsafe {
+            // Разрешаем работающему SysMon вывести своё окно на передний план
+            let _ = AllowSetForegroundWindow(ASFW_ANY);
             if let Ok(h) = OpenEventW(EVENT_MODIFY_STATE, false, &name) {
                 let _ = SetEvent(h);
                 let _ = windows::Win32::Foundation::CloseHandle(h);

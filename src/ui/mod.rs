@@ -119,6 +119,8 @@ pub struct App {
     photo_warned: String,
     /// Старт только с оверлеем (`--overlay`): до этого момента держим окно спрятанным
     start_hidden_until: Option<std::time::Instant>,
+    /// Окно спрятано при старте (не свёрнуто, просто невидимо) — до «Показать окно»
+    hidden_at_start: bool,
 }
 
 impl App {
@@ -167,6 +169,7 @@ impl App {
             thumbs: Default::default(),
             photo_warned: String::new(),
             start_hidden_until: overlay_only.then(|| std::time::Instant::now() + Duration::from_secs(3)),
+            hidden_at_start: overlay_only,
         }
     }
 }
@@ -252,6 +255,13 @@ impl App {
                 }
                 shell::ShellEvent::ShowWindow => {
                     self.hidden_to_tray = false;
+                    self.hidden_at_start = false;
+                    // Окно, ни разу не показанное (старт с оверлеем) или сохранённое свёрнутым,
+                    // может вернуться крошечным — тогда даём ему нормальный размер
+                    let small = ctx.input(|i| i.viewport().inner_rect).is_none_or(|r| r.width() < 600.0 || r.height() < 400.0);
+                    if small {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(1240.0, 820.0)));
+                    }
                     self.no_hide_until = Some(std::time::Instant::now() + Duration::from_millis(500));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
@@ -276,8 +286,9 @@ impl App {
             if std::time::Instant::now() < until && !self.no_hide_until.is_some_and(|t| std::time::Instant::now() < t) {
                 self.hidden_to_tray = true;
                 let visible = ctx.input(|i| i.viewport().visible()).unwrap_or(true);
-                if !minimized || visible {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                // Только прячем, не сворачиваем: свёрнутое до первого показа окно
+                // потом восстанавливается крошечным
+                if visible {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
                 }
                 ctx.request_repaint_after(Duration::from_millis(200));
@@ -289,7 +300,7 @@ impl App {
         if minimized && !grace && !self.hidden_to_tray && self.settings.hotkeys.minimize_to_tray && self.shell.tray_active() {
             self.hidden_to_tray = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
-        } else if !minimized && self.hidden_to_tray {
+        } else if !minimized && self.hidden_to_tray && !self.hidden_at_start {
             // Окно восстановили не через нас (например, Alt+Tab)
             self.hidden_to_tray = false;
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
