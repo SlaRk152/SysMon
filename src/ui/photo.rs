@@ -15,6 +15,7 @@ struct Decoded {
     path: String,
     sharp: egui::ColorImage,
     blur: egui::ColorImage,
+    px: [u32; 2],
     grid: Vec<[f32; 3]>,
     info: Analysis,
 }
@@ -38,6 +39,8 @@ pub struct Photo {
     pub sharp: TextureHandle,
     pub blur: TextureHandle,
     pub aspect: f32,
+    /// Размер исходной картинки в пикселях
+    pub px: [u32; 2],
     grid: Vec<[f32; 3]>,
     pub info: Analysis,
 }
@@ -90,6 +93,7 @@ impl Loader {
                             let photo = Photo {
                                 path: d.path,
                                 aspect: d.sharp.width() as f32 / d.sharp.height() as f32,
+                                px: d.px,
                                 sharp: ctx.load_texture("sysmon_photo", d.sharp, opt),
                                 blur: ctx.load_texture("sysmon_photo_blur", d.blur, opt),
                                 grid: d.grid,
@@ -168,6 +172,7 @@ fn decode(path: &str) -> Result<Decoded, String> {
 
     Ok(Decoded {
         path: path.to_string(),
+        px: [w, h],
         sharp: egui::ColorImage::from_rgba_unmultiplied([sw as usize, sh as usize], sharp.as_raw()),
         blur: egui::ColorImage::from_rgba_unmultiplied([bw as usize, bh as usize], &blur_px),
         grid,
@@ -472,14 +477,6 @@ pub fn view(ctx: &Context) -> Option<View> {
     ctx.data(|d| d.get_temp::<View>(key()))
 }
 
-/// Куда растянуть фото, чтобы закрыть `screen` целиком (с обрезкой вокруг `focus`)
-pub fn cover_rect(screen: Rect, aspect: f32, focus: [f32; 2]) -> Rect {
-    let sa = screen.width() / screen.height().max(1.0);
-    let size = if sa > aspect { egui::vec2(screen.width(), screen.width() / aspect) } else { egui::vec2(screen.height() * aspect, screen.height()) };
-    let extra = size - screen.size();
-    let min = screen.min - egui::vec2(extra.x * focus[0].clamp(0.0, 1.0), extra.y * focus[1].clamp(0.0, 1.0));
-    Rect::from_min_size(min, size)
-}
 
 impl View {
     pub fn uv(&self, r: Rect) -> Rect {
@@ -660,19 +657,65 @@ fn lens_mesh(rings: &Rings, r: Rect, layer: Rect, clip: Option<Rect>, tex: egui:
     mesh
 }
 
-/// Непрозрачность затемнения/осветления поверх фото
-pub fn scrim_alpha(dark: bool, visibility: f32) -> f32 {
+/// Непрозрачность затемнения/осветления поверх фото.
+/// Подстраивается под яркость фото, чтобы текст читался: на тёмной подложке
+/// светлое фото притемняется, на светлой — тёмное фото осветляется.
+pub fn scrim_alpha(dark: bool, visibility: f32, lum: f32) -> f32 {
     let vis = visibility.clamp(0.0, 1.0);
-    if dark { 0.1 + (1.0 - vis) * 0.75 } else { (1.0 - vis) * 0.8 }
+    let lum = lum.clamp(0.01, 0.99);
+    if dark {
+        let need = (1.0 - 0.34 / lum).clamp(0.1, 0.75);
+        (need + (1.0 - vis) * 0.75).min(0.95)
+    } else {
+        let need = ((0.68 - lum) / (1.0 - lum)).clamp(0.0, 0.75);
+        (need + (1.0 - vis) * 0.8).min(0.95)
+    }
 }
 
-/// Куда вписать фото целиком внутри `area` (по горизонтали — по `fx`)
-pub fn fit_rect(area: Rect, aspect: f32, focus: [f32; 2]) -> Rect {
-    let aa = area.width() / area.height().max(1.0);
-    let size = if aa > aspect { egui::vec2(area.height() * aspect, area.height()) } else { egui::vec2(area.width(), area.width() / aspect) };
-    let free = area.size() - size;
-    Rect::from_min_size(area.min + egui::vec2(free.x * focus[0].clamp(0.0, 1.0), free.y * focus[1].clamp(0.0, 1.0)), size)
+/// Кадрирование: (прямоугольник для размытого фона на всё окно, где лежит чёткое фото, если не совпадает).
+/// `area` — место для фото без боковой панели; `ppp` — пикселей на точку.
+pub fn layout(screen: Rect, area: Rect, p: &Photo, f: crate::settings::PhotoFrame, ppp: f32) -> (Rect, Option<Rect>) {
+    use crate::settings::PhotoScale;
+    let aspect = p.aspect;
+    let zoom = f.zoom.clamp(0.2, 8.0);
+    let place = |within: Rect, size: Vec2| Rect::from_min_size(within.min + (within.size() - size) * egui::vec2(f.focus[0].clamp(0.0, 1.0), f.focus[1].clamp(0.0, 1.0)), size);
+    let cover_size = |r: Rect| {
+        let ra = r.width() / r.height().max(1.0);
+        if ra > aspect { egui::vec2(r.width(), r.width() / aspect) } else { egui::vec2(r.height() * aspect, r.height()) }
+    };
+    let contain_size = |r: Rect| {
+        let ra = r.width() / r.height().max(1.0);
+        if ra > aspect { egui::vec2(r.height() * aspect, r.height()) } else { egui::vec2(r.width(), r.width() / aspect) }
+    };
+    let blurred_bg = place(screen, cover_size(screen));
+    let scale = match f.scale {
+        PhotoScale::Auto => {
+            let wa = area.width() / area.height().max(1.0);
+            let ratio = (wa / aspect).max(aspect / wa);
+            if ratio > 1.35 { PhotoScale::Fit } else { PhotoScale::Fill }
+        }
+        s => s,
+    };
+    match scale {
+        PhotoScale::Fill | PhotoScale::Auto => (place(screen, cover_size(screen) * zoom), None),
+        PhotoScale::Stretch => {
+            let s = screen.size() * zoom;
+            (place(screen, s), None)
+        }
+        PhotoScale::Fit => (blurred_bg, Some(place(area, contain_size(area) * zoom))),
+        PhotoScale::Center => {
+            let s = egui::vec2(p.px[0] as f32, p.px[1] as f32) / ppp.max(0.1) * zoom;
+            (blurred_bg, Some(place(area, s)))
+        }
+    }
 }
+
+/// Режим, который выбрал бы «Авто», — для подписи в настройках
+pub fn auto_is_fit(area: Rect, aspect: f32) -> bool {
+    let wa = area.width() / area.height().max(1.0);
+    (wa / aspect).max(aspect / wa) > 1.35
+}
+
 
 /// Нарисовать фон окна: фото + затемнение/осветление для читаемости
 pub fn paint_background(painter: &Painter, screen: Rect, v: &View, visibility: f32) {
@@ -689,7 +732,7 @@ pub fn paint_background(painter: &Painter, screen: Rect, v: &View, visibility: f
         }
     }
     let vis = visibility.clamp(0.0, 1.0);
-    let a = (scrim_alpha(v.dark, vis) * 255.0) as u8;
+    let a = (scrim_alpha(v.dark, vis, photo.info.lum) * 255.0) as u8;
     let scrim = if v.dark { Color32::from_black_alpha(a) } else { Color32::from_white_alpha(a) };
     painter.rect_filled(screen, 0, scrim);
 }

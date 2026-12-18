@@ -1,4 +1,4 @@
-// Встраивает манифест (Common Controls v6, DPI, UTF-8) и сведения о версии в .exe при сборке под Windows GNU.
+// Встраивает манифест (Common Controls v6, DPI, UTF-8) и сведения о версии в .exe (MSVC и GNU).
 fn main() {
     println!("cargo:rerun-if-changed=res/sysmon.rc");
     println!("cargo:rerun-if-changed=res/sysmon.manifest");
@@ -8,10 +8,9 @@ fn main() {
     }
     let out = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap());
     if target.contains("msvc") {
-        // MSVC: манифест встраивается линкером.
-        let manifest = std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("res").join("sysmon.manifest");
-        println!("cargo:rustc-link-arg-bins=/MANIFEST:EMBED");
-        println!("cargo:rustc-link-arg-bins=/MANIFESTINPUT:{}", manifest.display());
+        // MSVC: rc.exe из Windows SDK собирает тот же .rc (манифест + сведения о версии).
+        embed_resource::compile("res/sysmon.rc", embed_resource::NONE).manifest_required().unwrap();
+        return;
     }
     if target.contains("gnu") {
         let windres = if cfg!(windows) { "windres".to_string() } else { "x86_64-w64-mingw32-windres".to_string() };

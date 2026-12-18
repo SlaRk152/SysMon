@@ -194,10 +194,40 @@ pub struct PhotoSettings {
     /// Цвет кнопок и выделения в каждой карточке — по участку фото под ней
     pub local_colors: bool,
     pub tone: PhotoTone,
-    /// Показывать фото целиком, без обрезки (вокруг — размытое)
-    pub fit: bool,
-    /// Какая точка фото остаётся видна при обрезке (0..1 по X и Y)
+    /// Кадрирование для каждой картинки отдельно (путь → кадр)
+    pub frames: std::collections::BTreeMap<String, PhotoFrame>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum PhotoScale {
+    /// Вертикальное фото в широком окне — целиком, иначе — заполнить
+    #[default]
+    Auto,
+    /// Заполнить окно, лишнее обрезать
+    Fill,
+    /// Целиком, по краям — то же фото размытое
+    Fit,
+    /// Растянуть на всё окно (пропорции не сохраняются)
+    Stretch,
+    /// В исходном размере, по краям — размытое
+    Center,
+}
+
+/// Как картинка лежит в окне
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PhotoFrame {
+    pub scale: PhotoScale,
+    /// Увеличение поверх выбранного режима (1 — без увеличения)
+    pub zoom: f32,
+    /// Положение кадра 0..1 по X и Y (где остаётся картинка при обрезке или свободном месте)
     pub focus: [f32; 2],
+}
+
+impl Default for PhotoFrame {
+    fn default() -> Self {
+        Self { scale: PhotoScale::Auto, zoom: 1.0, focus: [0.5, 0.35] }
+    }
 }
 
 impl PhotoSettings {
@@ -205,6 +235,19 @@ impl PhotoSettings {
     pub fn add(&mut self, path: &str) {
         if !path.is_empty() && !self.library.iter().any(|p| p == path) {
             self.library.push(path.to_string());
+        }
+    }
+
+    /// Кадр текущей картинки
+    pub fn frame(&self) -> PhotoFrame {
+        self.frames.get(&self.path).copied().unwrap_or_default()
+    }
+
+    pub fn set_frame(&mut self, f: PhotoFrame) {
+        if f == PhotoFrame::default() {
+            self.frames.remove(&self.path);
+        } else {
+            self.frames.insert(self.path.clone(), f);
         }
     }
 
@@ -221,7 +264,7 @@ impl PhotoSettings {
 
 impl Default for PhotoSettings {
     fn default() -> Self {
-        Self { path: String::new(), library: Vec::new(), visibility: 1.0, card_opacity: 0.3, glass: GlassStyle::Liquid, local_colors: true, tone: PhotoTone::Auto, fit: false, focus: [0.5, 0.3] }
+        Self { path: String::new(), library: Vec::new(), visibility: 1.0, card_opacity: 0.3, glass: GlassStyle::Liquid, local_colors: true, tone: PhotoTone::Auto, frames: Default::default() }
     }
 }
 
