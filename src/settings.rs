@@ -134,6 +134,8 @@ pub struct Settings {
     pub dashboard: Vec<PanelKind>,
     pub selected: PanelKind,
     pub theme: crate::ui::theme::Theme,
+    /// Свой акцентный цвет поверх темы (None — как в теме)
+    pub accent: Option<[u8; 3]>,
     pub ui_scale: f32,
     pub overlay: OverlaySettings,
     /// Показатели, выбранные для раздела «Мои графики»
@@ -260,6 +262,7 @@ impl Default for Settings {
             dashboard: vec![PanelKind::Cpu, PanelKind::Memory, PanelKind::Gpu, PanelKind::Disks, PanelKind::Network, PanelKind::Sensors],
             selected: PanelKind::Dashboard,
             theme: Default::default(),
+            accent: None,
             ui_scale: 1.0,
             overlay: OverlaySettings::default(),
             custom_metrics: vec!["cpu.total".into(), "mem.pct".into()],

@@ -4,7 +4,7 @@
 
 #![cfg_attr(not(windows), allow(dead_code, unused_imports, unused_variables))]
 
-use egui::{Color32, RichText, Ui};
+use egui::{RichText, Ui};
 use egui_extras::{Column, TableBuilder};
 use parking_lot::Mutex;
 use std::sync::Arc;
@@ -418,7 +418,7 @@ fn show_impl(ui: &mut Ui, st: &mut StartupState) {
     if let Some((text, err, t)) = &st.status {
         if t.elapsed() < Duration::from_secs(15) {
             let rt = RichText::new(text);
-            ui.label(if *err { rt.color(Color32::from_rgb(255, 110, 110)) } else { rt.color(Color32::from_rgb(110, 220, 120)) });
+            ui.label(if *err { rt.color(crate::ui::widgets::BAD()) } else { rt.color(crate::ui::widgets::GOOD()) });
         }
     }
 
@@ -484,7 +484,7 @@ fn show_impl(ui: &mut Ui, st: &mut StartupState) {
                 row.col(|ui| {
                     let t = RichText::new(state_text(e));
                     ui.label(match e.enabled {
-                        Some(true) => t.color(Color32::from_rgb(110, 220, 120)),
+                        Some(true) => t.color(crate::ui::widgets::GOOD()),
                         Some(false) => t.weak(),
                         None => t,
                     });
@@ -494,7 +494,7 @@ fn show_impl(ui: &mut Ui, st: &mut StartupState) {
                 });
                 row.col(|ui| {
                     let t = RichText::new(exists_text(e));
-                    ui.label(if e.target.is_none() { t.color(Color32::from_rgb(255, 110, 110)) } else { t.weak() });
+                    ui.label(if e.target.is_none() { t.color(crate::ui::widgets::BAD()) } else { t.weak() });
                 });
                 row.col(|ui| {
                     ui.label(RichText::new(&e.command).small());
@@ -595,7 +595,7 @@ fn show_impl(ui: &mut Ui, st: &mut StartupState) {
             ui.label("Это действие нельзя отменить. Чтобы выключить временно, используйте «Отключить».");
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                if ui.button(RichText::new("🗑 Удалить").color(Color32::from_rgb(255, 110, 110))).clicked() {
+                if ui.button(RichText::new("🗑 Удалить").color(crate::ui::widgets::BAD())).clicked() {
                     decision = Some(true);
                 }
                 if ui.button("Отмена").clicked() {
