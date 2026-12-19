@@ -1,8 +1,10 @@
 #include <winuser.h>
 1 RT_MANIFEST "sysmon.manifest"
+// Значок приложения: Проводник берёт первый (наименьший id) значок для exe и ярлыков
+1 ICON "sysmon.ico"
 1 VERSIONINFO
-FILEVERSION 0,7,1,0
-PRODUCTVERSION 0,7,1,0
+FILEVERSION 0,7,2,0
+PRODUCTVERSION 0,7,2,0
 BEGIN
   BLOCK "StringFileInfo"
   BEGIN
@@ -10,8 +12,8 @@ BEGIN
     BEGIN
       VALUE "FileDescription", "SysMon system monitor"
       VALUE "ProductName", "SysMon"
-      VALUE "FileVersion", "0.7.1"
-      VALUE "ProductVersion", "0.7.1"
+      VALUE "FileVersion", "0.7.2"
+      VALUE "ProductVersion", "0.7.2"
     END
   END
   BLOCK "VarFileInfo"

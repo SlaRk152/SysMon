@@ -31,8 +31,18 @@ fn main() -> eframe::Result {
         viewport: egui::ViewportBuilder::default()
             .with_title("SysMon")
             .with_inner_size([1240.0, 820.0])
-            .with_min_inner_size([640.0, 420.0]),
+            .with_min_inner_size([640.0, 420.0])
+            .with_icon(app_icon()),
         ..Default::default()
     };
     eframe::run_native("sysmon", options, Box::new(|cc| Ok(Box::new(ui::App::new(cc)))))
+}
+
+/// Значок окна и панели задач (тот же рисунок, что встроен в exe как res/sysmon.ico).
+pub fn app_icon() -> std::sync::Arc<egui::IconData> {
+    let img = image::load_from_memory_with_format(include_bytes!("../res/sysmon-128.png"), image::ImageFormat::Png)
+        .map(|i| i.to_rgba8())
+        .unwrap_or_else(|_| image::RgbaImage::new(1, 1));
+    let (width, height) = img.dimensions();
+    std::sync::Arc::new(egui::IconData { rgba: img.into_raw(), width, height })
 }

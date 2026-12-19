@@ -1,7 +1,8 @@
-// Встраивает манифест (Common Controls v6, DPI, UTF-8) и сведения о версии в .exe (MSVC и GNU).
+// Встраивает значок, манифест (Common Controls v6, DPI, UTF-8) и сведения о версии в .exe (MSVC и GNU).
 fn main() {
     println!("cargo:rerun-if-changed=res/sysmon.rc");
     println!("cargo:rerun-if-changed=res/sysmon.manifest");
+    println!("cargo:rerun-if-changed=res/sysmon.ico");
     let target = std::env::var("TARGET").unwrap_or_default();
     if !target.contains("windows") {
         return;
