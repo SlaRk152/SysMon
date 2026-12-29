@@ -45,6 +45,7 @@ impl SysSource {
             )
             .trim()
             .to_string(),
+            e_cores: super::cores::efficient(sys.cpus().len()),
             ..Default::default()
         };
         Self {

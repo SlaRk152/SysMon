@@ -1,216 +1,357 @@
-//! Режим «как в btop»: всё на одном экране — CPU с ядрами, память, диски, сеть, GPU и процессы.
-//! Плотная сетка блоков с рамками, графики из ячеек с градиентом по высоте, моноширинный текст.
+//! Плотный вид: всё на одном экране — CPU с ядрами, видеокарта, память, диски, сеть и процессы.
+//! Без рамок: блоки разделены отступами, графики из точек с градиентом темы, моноширинный текст.
 
 use super::{procs, theme, widgets, PanelCtx};
 use crate::collector::Command;
+use crate::history::History;
 use crate::model::*;
 use crate::settings::UiMode;
-use egui::{Align2, Color32, FontId, Pos2, Rect, RichText, Sense, Shape, Stroke, Ui, Vec2};
+use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, RichText, Sense, Shape, Stroke, Ui, Vec2};
 use std::collections::VecDeque;
 
-const PAD: f32 = 10.0;
-const GAP: f32 = 6.0;
+/// Шаг точки графика и просвет между точками
+const CELL: f32 = 5.0;
+const CELL_GAP: f32 = 1.6;
+/// Высота заголовка блока вместе с отступом до содержимого
+const HEAD: f32 = 38.0;
+/// Высота строки с полосой (память, диски)
+const BAR: f32 = 44.0;
+const NBSP: char = '\u{a0}';
+
+type Stops = [Color32; 4];
 
 fn mono(size: f32) -> FontId {
     FontId::monospace(size)
 }
 
-/// Цвет по высоте графика (0 — низ, 1 — верх).
-type Grad<'a> = &'a dyn Fn(f32) -> Color32;
-
-/// Градиент «нагрузки»: зелёный → жёлтый → красный в цветах темы.
-fn heat_grad(f: f32) -> Color32 {
-    widgets::heat(f)
+fn bold(size: f32) -> FontId {
+    FontId::new(size, theme::mono_bold())
 }
 
-/// Градиент одного цвета: от приглушённого внизу к яркому вверху.
-fn tone_grad(c: Color32, bg: Color32) -> impl Fn(f32) -> Color32 {
-    move |f| {
-        let base = theme::mix(c, bg, 0.5 * (1.0 - f));
-        theme::mix(base, Color32::WHITE, 0.22 * f * f)
-    }
+/// Градиент графиков снизу вверх в цветах темы.
+pub fn stops() -> Stops {
+    [widgets::C_CPU(), widgets::C_MEM(), widgets::C_TEMP(), widgets::WARN()]
 }
 
-/// Рамка блока: скруглённая линия, название врезано в верхнюю кромку (как в btop).
-/// Возвращает внутренний прямоугольник.
-fn frame_box(ui: &Ui, rect: Rect, key: &str, title: &str, right: &str, color: Color32) -> Rect {
-    let pal = theme::pal(ui.ctx());
-    let p = ui.painter();
-    let r = 9.0;
-    // Подложка: стекло на фото, иначе карточка
-    match super::photo::view(ui.ctx()) {
-        Some(v) if pal.photo => {
-            p.add(v.glass(rect, r as u8));
-            // Подложка как у карточек, иначе текст и графики теряются на ярком фото
-            p.rect_filled(rect, r, pal.card);
-        }
-        _ => {
-            p.rect_filled(rect, r, pal.card.gamma_multiply(if pal.dark { 0.82 } else { 0.92 }));
-        }
-    }
-    let stroke = Stroke::new(1.3, color.gamma_multiply(0.8));
-    // Заголовок: «¹cpu» в разрыве верхней линии
-    let tx = rect.left() + 16.0;
-    let key_g = p.layout_no_wrap(key.to_string(), mono(10.0), pal.dim);
-    // На фото цветной заголовок может слиться с картинкой
-    let title_c = if pal.photo { theme::mix(pal.text, color, 0.35) } else { color };
-    let title_g = p.layout_no_wrap(title.to_string(), FontId::new(13.0, theme::semibold()), title_c);
-    let tw = key_g.size().x + title_g.size().x + 10.0;
-    let gap = (tx - 4.0, tx + tw + 4.0);
-    let right_g = (!right.is_empty()).then(|| p.layout_no_wrap(right.to_string(), mono(11.0), pal.dim));
-    let rgap = right_g.as_ref().map(|g| (rect.right() - 16.0 - g.size().x - 6.0, rect.right() - 16.0 + 4.0)).filter(|(a, _)| *a > gap.1 + 12.0);
-
-    // Контур: от конца разрыва по часовой стрелке до его начала
-    let mut pts: Vec<Pos2> = Vec::with_capacity(64);
-    let arc = |pts: &mut Vec<Pos2>, c: Pos2, a0: f32| {
-        for k in 0..=6 {
-            let a = a0 + std::f32::consts::FRAC_PI_2 * k as f32 / 6.0;
-            pts.push(Pos2::new(c.x + r * a.cos(), c.y + r * a.sin()));
-        }
-    };
-    let pi = std::f32::consts::PI;
-    let top = rect.top();
-    let mut segs: Vec<Vec<Pos2>> = Vec::new();
-    pts.push(Pos2::new(gap.1, top));
-    if let Some((a, b)) = rgap {
-        pts.push(Pos2::new(a, top));
-        segs.push(std::mem::take(&mut pts));
-        pts.push(Pos2::new(b, top));
-    }
-    arc(&mut pts, Pos2::new(rect.right() - r, top + r), -pi / 2.0);
-    arc(&mut pts, Pos2::new(rect.right() - r, rect.bottom() - r), 0.0);
-    arc(&mut pts, Pos2::new(rect.left() + r, rect.bottom() - r), pi / 2.0);
-    arc(&mut pts, Pos2::new(rect.left() + r, top + r), pi);
-    pts.push(Pos2::new(gap.0, top));
-    segs.push(pts);
-    for s in segs {
-        p.add(Shape::line(s, stroke));
-    }
-    let ty = top - title_g.size().y / 2.0;
-    p.galley(Pos2::new(tx + 4.0, top - key_g.size().y / 2.0 - 3.0), key_g.clone(), pal.dim);
-    p.galley(Pos2::new(tx + 4.0 + key_g.size().x + 2.0, ty), title_g, title_c);
-    if let (Some(g), Some((a, _))) = (right_g, rgap) {
-        p.galley(Pos2::new(a + 5.0, top - g.size().y / 2.0), g, pal.dim);
-    }
-    Rect::from_min_max(rect.min + Vec2::new(PAD, PAD + 2.0), rect.max - Vec2::splat(PAD))
+/// Цвет градиента на высоте `f` (0 — низ, 1 — верх).
+pub fn ramp(s: &Stops, f: f32) -> Color32 {
+    let x = f.clamp(0.0, 1.0) * 3.0;
+    let i = (x as usize).min(2);
+    theme::mix(s[i], s[i + 1], x - i as f32)
 }
 
-/// График истории столбиками. `cells` — из квадратиков, как символы в терминале.
-/// `down` — рисовать сверху вниз (нижняя половина зеркального графика сети).
-fn graph(ui: &Ui, rect: Rect, data: Option<&VecDeque<f32>>, max: Option<f32>, grad: Grad, cells: bool, down: bool) {
-    let pal = theme::pal(ui.ctx());
-    let p = ui.painter_at(rect);
-    // Пунктир-ориентиры (на крупных графиках)
-    for i in 1..(if rect.height() >= 30.0 { 4 } else { 1 }) {
-        let y = rect.top() + rect.height() * i as f32 / 4.0;
-        let mut x = rect.left();
-        while x < rect.right() {
-            p.line_segment([Pos2::new(x, y), Pos2::new((x + 2.0).min(rect.right()), y)], Stroke::new(1.0, pal.faint.gamma_multiply(0.6)));
-            x += 6.0;
+/// Цвета и данные одного кадра.
+struct Look<'a> {
+    snap: &'a Snapshot,
+    hist: &'a History,
+    pal: theme::Pal,
+    heat: Stops,
+    cold: Stops,
+    warm: Stops,
+    /// Незажжённые точки и подложка полос
+    rest: Color32,
+    cells: bool,
+    th: widgets::Thresholds,
+}
+
+impl<'a> Look<'a> {
+    fn new(ui: &Ui, c: &PanelCtx, snap: &'a Snapshot, hist: &'a History) -> Self {
+        let pal = theme::pal(ui.ctx());
+        let heat = stops();
+        let up = |c: Color32, k: f32| if pal.dark { theme::mix(c, Color32::WHITE, k) } else { theme::mix(c, pal.text, k * 0.6) };
+        Self {
+            snap,
+            hist,
+            pal,
+            heat,
+            cold: [heat[0], up(heat[0], 0.15), up(heat[0], 0.35), up(heat[0], 0.55)],
+            warm: [heat[2], heat[2], theme::mix(heat[2], heat[3], 0.5), heat[3]],
+            rest: if pal.photo { pal.text.gamma_multiply(0.22) } else { theme::mix(pal.bg, pal.text, 0.14) },
+            cells: c.st.btop.cells,
+            th: c.th,
         }
     }
-    let Some(data) = data else { return };
-    if data.is_empty() || rect.height() < 3.0 {
-        return;
+
+    /// Цвет градиента для текста: чуть ближе к основному, чтобы читался на любой теме.
+    fn ink(&self, s: &Stops, f: f32) -> Color32 {
+        theme::mix(ramp(s, f), self.pal.text, if self.pal.dark { 0.15 } else { 0.4 })
     }
-    let mx = max.unwrap_or_else(|| data.iter().cloned().fold(0.0f32, f32::max) * 1.1).max(1e-6);
-    let (cw, cg) = if cells { (3.0, 1.0) } else { (2.0, 0.6) };
-    let ch = 3.0;
-    let cols = ((rect.width() + cg) / (cw + cg)).floor().max(1.0) as usize;
-    let n = data.len().min(cols);
-    let mut mesh = egui::Mesh::default();
-    for (i, v) in data.iter().skip(data.len() - n).enumerate() {
-        let x1 = rect.right() - (n - 1 - i) as f32 * (cw + cg);
-        let x0 = x1 - cw;
-        let frac = (v / mx).clamp(0.0, 1.0);
-        let h = frac * rect.height();
-        if cells {
-            let mut y = 0.0;
-            while y + ch * 0.5 <= h && y < rect.height() {
-                let f = (y + ch / 2.0) / rect.height();
-                let (a, b) = if down { (rect.top() + y, rect.top() + y + ch) } else { (rect.bottom() - y - ch, rect.bottom() - y) };
-                mesh.add_colored_rect(Rect::from_min_max(Pos2::new(x0, a), Pos2::new(x1, b)), grad(f));
-                y += ch + 1.0;
-            }
-            // Хоть одна точка, если значение не нулевое
-            if h > 0.3 && h < ch * 0.5 {
-                let (a, b) = if down { (rect.top(), rect.top() + 1.5) } else { (rect.bottom() - 1.5, rect.bottom()) };
-                mesh.add_colored_rect(Rect::from_min_max(Pos2::new(x0, a), Pos2::new(x1, b)), grad(0.0));
-            }
-        } else if h > 0.0 {
-            let idx = mesh.vertices.len() as u32;
-            let (ytop, ybot) = if down { (rect.top() + h, rect.top()) } else { (rect.bottom() - h, rect.bottom()) };
-            let ct = grad(frac);
-            let cb = grad(0.0).gamma_multiply(0.5);
-            mesh.colored_vertex(Pos2::new(x0, ytop), ct);
-            mesh.colored_vertex(Pos2::new(x1 + cg, ytop), ct);
-            mesh.colored_vertex(Pos2::new(x0, ybot), cb);
-            mesh.colored_vertex(Pos2::new(x1 + cg, ybot), cb);
-            mesh.add_triangle(idx, idx + 1, idx + 2);
-            mesh.add_triangle(idx + 1, idx + 3, idx + 2);
+
+    fn temp(&self, t: f32) -> Color32 {
+        if t >= self.th.crit_temp {
+            self.pal.bad
+        } else if t >= self.th.warn_temp {
+            self.pal.warn
+        } else {
+            self.pal.dim
         }
     }
-    p.add(Shape::mesh(mesh));
 }
 
-/// Тонкая линия поверх графика (например, температура поверх загрузки).
-fn line_overlay(ui: &Ui, rect: Rect, data: Option<&VecDeque<f32>>, max: f32, color: Color32, cells: bool) {
-    let Some(data) = data else { return };
-    let (cw, cg) = if cells { (3.0, 1.0) } else { (2.0, 0.6) };
-    let cols = ((rect.width() + cg) / (cw + cg)).floor().max(1.0) as usize;
-    let n = data.len().min(cols);
-    if n < 2 {
-        return;
-    }
-    let pts: Vec<Pos2> = data
-        .iter()
-        .skip(data.len() - n)
-        .enumerate()
-        .map(|(i, v)| {
-            let x = rect.right() - (n - 1 - i) as f32 * (cw + cg) - cw / 2.0;
-            Pos2::new(x, rect.bottom() - (v / max).clamp(0.0, 1.0) * rect.height())
-        })
-        .collect();
-    ui.painter_at(rect).add(Shape::line(pts, Stroke::new(1.5, color)));
+// ---------------------------------------------------------------------------------------------
+// Рисование
+
+/// Текст с заданной базовой линией, возвращает ширину.
+fn base_text(p: &Painter, x: f32, baseline: f32, s: &str, font: FontId, color: Color32) -> f32 {
+    let g = p.layout_no_wrap(s.to_string(), font, color);
+    let asc = g.rows.first().map_or(0.0, |r| r.pos.y + r.glyphs.first().map_or(0.0, |g| g.pos.y));
+    let w = g.size().x;
+    p.galley(Pos2::new(x, baseline - asc), g, color);
+    w
 }
 
-/// Полоса-индикатор из сегментов.
-fn meter(ui: &Ui, rect: Rect, frac: f32, grad: Grad) {
-    let pal = theme::pal(ui.ctx());
-    let p = ui.painter();
-    let sw = 4.0;
-    let n = ((rect.width() + 1.0) / (sw + 1.0)).floor().max(1.0) as usize;
-    let mut mesh = egui::Mesh::default();
-    let empty = if pal.dark { Color32::from_white_alpha(18) } else { Color32::from_black_alpha(20) };
-    for i in 0..n {
-        let x = rect.left() + i as f32 * (sw + 1.0);
-        let f = (i as f32 + 0.5) / n as f32;
-        let c = if f <= frac.clamp(0.0, 1.0) || (i == 0 && frac > 0.005) { grad(f) } else { empty };
-        mesh.add_colored_rect(Rect::from_min_size(Pos2::new(x, rect.top()), Vec2::new(sw, rect.height())), c);
-    }
-    p.add(Shape::mesh(mesh));
-}
-
-/// Текст в точке (моноширинный), возвращает его прямоугольник.
 fn text(ui: &Ui, pos: Pos2, align: Align2, s: impl ToString, size: f32, color: Color32) -> Rect {
     ui.painter().text(pos, align, s.to_string(), mono(size), color)
+}
+
+/// Заголовок блока: название, крупное число и подробности. Что не влезло по ширине, не рисуется.
+fn heading(ui: &Ui, l: &Look, at: Pos2, width: f32, name: &str, big: &str, big_color: Color32, rest: &[(String, Color32)]) {
+    let p = ui.painter();
+    let y = at.y + 20.0;
+    let mut x = at.x + base_text(p, at.x, y, name, bold(15.0), theme::mix(l.pal.text, l.pal.dim, 0.35)) + 14.0;
+    if !big.is_empty() {
+        x += base_text(p, x, y, big, bold(26.0), big_color) + 14.0;
+    }
+    let cw = char_w(ui, 13.0);
+    for (i, (s, c)) in rest.iter().enumerate() {
+        let comma = if i > 0 { cw * 2.0 } else { 0.0 };
+        let w = s.chars().count() as f32 * cw;
+        if x + comma + w > at.x + width {
+            break;
+        }
+        if i > 0 {
+            base_text(p, x, y, ",", mono(13.0), l.pal.dim);
+        }
+        base_text(p, x + comma, y, s, mono(13.0), *c);
+        x += comma + w;
+    }
+}
+
+fn quad(mesh: &mut egui::Mesh, r: Rect, top: Color32, bottom: Color32) {
+    let i = mesh.vertices.len() as u32;
+    mesh.colored_vertex(r.left_top(), top);
+    mesh.colored_vertex(r.right_top(), top);
+    mesh.colored_vertex(r.left_bottom(), bottom);
+    mesh.colored_vertex(r.right_bottom(), bottom);
+    mesh.add_triangle(i, i + 1, i + 2);
+    mesh.add_triangle(i + 1, i + 3, i + 2);
+}
+
+/// Сколько точек помещается в ширину.
+fn columns(ui: &Ui, width: f32) -> usize {
+    let (pitch, gap) = cell(ui);
+    ((width + gap) / pitch).floor().max(0.0) as usize
+}
+
+/// Шаг и просвет, кратные физическим пикселям: иначе точки выходят разной ширины.
+fn cell(ui: &Ui) -> (f32, f32) {
+    let k = ui.pixels_per_point();
+    let px = |v: f32, min: f32| (v * k).round().max(min) / k;
+    (px(CELL, 2.0), px(CELL_GAP, 1.0))
+}
+
+/// График истории: столбец на каждый замер, свежие справа.
+/// `down` — расти сверху вниз (отдача под приёмом).
+fn graph(ui: &Ui, l: &Look, rect: Rect, data: Option<&VecDeque<f32>>, max: f32, s: &Stops, down: bool) {
+    let k = ui.pixels_per_point();
+    let px = |v: f32| (v * k).round() / k;
+    let (pitch, gap) = cell(ui);
+    let cols = columns(ui, rect.width());
+    let rows = ((rect.height() + gap) / pitch).floor() as usize;
+    if cols == 0 || rows == 0 {
+        return;
+    }
+    let (left, base) = (px(rect.left()), px(if down { rect.top() } else { rect.bottom() }));
+    let n = data.map_or(0, |d| d.len().min(cols));
+    // Прямоугольник от уровня `a` до `b`, считая от основания графика
+    let span = |x: f32, w: f32, a: f32, b: f32| {
+        if down { Rect::from_min_max(Pos2::new(x, base + a), Pos2::new(x + w, base + b)) } else { Rect::from_min_max(Pos2::new(x, base - b), Pos2::new(x + w, base - a)) }
+    };
+    let mut mesh = egui::Mesh::default();
+    for i in 0..cols {
+        let x = left + i as f32 * pitch;
+        let v = data.filter(|_| i + n >= cols).map_or(0.0, |d| d[d.len() - (cols - i)]);
+        let f = (v / max.max(1e-6)).clamp(0.0, 1.0);
+        if f <= 0.0 {
+            mesh.add_colored_rect(span(x, pitch - gap, 0.0, pitch - gap), l.rest);
+        } else if l.cells {
+            for j in 0..((f * rows as f32).round() as usize).max(1) {
+                let y = j as f32 * pitch;
+                mesh.add_colored_rect(span(x, pitch - gap, y, y + pitch - gap), ramp(s, (j as f32 + 0.5) / rows as f32));
+            }
+        } else {
+            let h = (f * rect.height()).max(1.0);
+            for j in 0..3 {
+                let (a, b) = (rect.height() * j as f32 / 3.0, (rect.height() * (j + 1) as f32 / 3.0).min(h));
+                if a < b {
+                    let (ca, cb) = (ramp(s, a / rect.height()), ramp(s, b / rect.height()));
+                    let (top, bottom) = if down { (ca, cb) } else { (cb, ca) };
+                    quad(&mut mesh, span(x, pitch, a, b), top, bottom);
+                }
+            }
+        }
+    }
+    ui.painter().add(Shape::mesh(mesh));
+}
+
+/// Полоса заполнения.
+fn meter(ui: &Ui, l: &Look, rect: Rect, frac: f32, color: Color32) {
+    let p = ui.painter();
+    p.rect_filled(rect, 0.0, l.rest);
+    let w = rect.width() * frac.clamp(0.0, 1.0);
+    if w > 0.0 {
+        p.rect_filled(Rect::from_min_size(rect.min, Vec2::new(w.max(1.0), rect.height())), 0.0, color);
+    }
+}
+
+/// Подложка блока. Нужна только на своём фото: на нём текст без неё теряется.
+fn backing(ui: &Ui, l: &Look, rect: Rect) {
+    if !l.pal.photo {
+        return;
+    }
+    let r = rect.expand(10.0);
+    if let Some(v) = super::photo::view(ui.ctx()) {
+        ui.painter().add(v.glass(r, theme::RADIUS));
+    }
+    ui.painter().rect_filled(r, theme::RADIUS, l.pal.card);
+    // Здесь мелкие цифры и точки, одной плотности карточек им мало
+    ui.painter().rect_filled(r, theme::RADIUS, if l.pal.dark { Color32::from_black_alpha(150) } else { Color32::from_white_alpha(165) });
+}
+
+/// Подсказка блока: то, что не поместилось на экран.
+fn hint(ui: &Ui, rect: Rect, id: &str, rows: Vec<(&str, String)>) {
+    let rows: Vec<_> = rows.into_iter().filter(|r| !r.1.is_empty()).collect();
+    if rows.is_empty() {
+        return;
+    }
+    ui.interact(rect, ui.scope_id().with(("dense_hint", id)), Sense::hover()).on_hover_ui_at_pointer(|ui| {
+        egui::Grid::new(id).num_columns(2).spacing([16.0, 4.0]).show(ui, |ui| {
+            let dim = theme::pal(ui.ctx()).dim;
+            for (a, b) in rows {
+                ui.label(RichText::new(a).color(dim));
+                ui.label(b);
+                ui.end_row();
+            }
+        });
+    });
+}
+
+fn char_w(ui: &Ui, size: f32) -> f32 {
+    ui.fonts_mut(|f| f.glyph_width(&mono(size), '0')).max(4.0)
 }
 
 /// Обрезать строку под ширину (моноширинный шрифт).
 fn clip(s: &str, max_chars: usize) -> String {
     if s.chars().count() <= max_chars {
-        s.to_string()
-    } else if max_chars <= 1 {
-        "…".into()
-    } else {
-        let mut t: String = s.chars().take(max_chars - 1).collect();
-        t.push('…');
-        t
+        return s.to_string();
+    }
+    let mut t: String = s.chars().take(max_chars.saturating_sub(1)).collect();
+    t.push('…');
+    t
+}
+
+// ---------------------------------------------------------------------------------------------
+// Числа по-русски
+
+/// «24,1»
+fn num(v: f64, digits: usize) -> String {
+    format!("{v:.digits$}").replace('.', ",")
+}
+
+/// Одна цифра после запятой, если она что-то значит: «6,1», «8», «412».
+fn short(v: f64) -> String {
+    let s = num(v, if v.abs() < 99.95 { 1 } else { 0 });
+    s.strip_suffix(",0").map(str::to_string).unwrap_or(s)
+}
+
+/// Разряды через неразрывный пробел: «6 240».
+fn thousands(v: u64) -> String {
+    let s = v.to_string();
+    let mut out = String::new();
+    for (i, ch) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i) % 3 == 0 {
+            out.push(NBSP);
+        }
+        out.push(ch);
+    }
+    out
+}
+
+const UNITS: [&str; 5] = ["Б", "КБ", "МБ", "ГБ", "ТБ"];
+
+fn unit_of(v: f64) -> usize {
+    (1..UNITS.len()).rev().find(|i| v >= 1000.0 * 1024f64.powi(*i as i32 - 1)).unwrap_or(0)
+}
+
+/// «6,1 ГБ»
+fn bytes(v: f64) -> String {
+    let u = unit_of(v);
+    format!("{}{NBSP}{}", short(v / 1024f64.powi(u as i32)), UNITS[u])
+}
+
+/// «412 из 953 ГБ»: обе величины в единицах второй.
+fn part_of(a: f64, b: f64) -> String {
+    let u = unit_of(b);
+    let k = 1024f64.powi(u as i32);
+    // У терабайтов две цифры: иначе почти полный диск выглядит как «1,8 из 1,8»
+    let f = |v: f64| if u == 4 && v < 10.0 { num(v, 2) } else { short(v) };
+    format!("{} из {}{NBSP}{}", f(a / k), f(b / k), UNITS[u])
+}
+
+/// Объём памяти целым числом: система видит чуть меньше, чем стоит планок.
+fn ram(total: u64) -> String {
+    format!("{:.0}{NBSP}ГБ", total as f64 / 1024f64.powi(3))
+}
+
+fn mbit(bps: f64) -> f64 {
+    bps * 8.0 / 1e6
+}
+
+/// Слово в нужной форме: 1 минуту, 2 минуты, 5 минут.
+fn plural(n: u64, one: &'static str, few: &'static str, many: &'static str) -> &'static str {
+    match (n % 10, n % 100) {
+        (_, 11..=14) => many,
+        (1, _) => one,
+        (2..=4, _) => few,
+        _ => many,
     }
 }
 
-fn char_w(ui: &Ui, size: f32) -> f32 {
-    ui.fonts_mut(|f| f.glyph_width(&mono(size), '0')).max(5.0)
+fn ago(secs: f64) -> String {
+    if secs < 90.0 {
+        let s = secs.round() as u64;
+        format!("{s} {} назад", plural(s, "секунду", "секунды", "секунд"))
+    } else {
+        let m = (secs / 60.0).round() as u64;
+        format!("{m} {} назад", plural(m, "минуту", "минуты", "минут"))
+    }
+}
+
+fn uptime(s: u64) -> String {
+    let (d, h, m) = (s / 86400, s % 86400 / 3600, s % 3600 / 60);
+    if d > 0 {
+        format!("{d} д {h} ч")
+    } else if h > 0 {
+        format!("{h} ч {m} мин")
+    } else {
+        format!("{m} мин")
+    }
+}
+
+/// «Intel(R) Core(TM) Ultra 9 275HX» → «Core Ultra 9 275HX».
+fn cpu_name(s: &str) -> String {
+    let s = s.replace("(R)", "").replace("(TM)", "").replace("(tm)", "");
+    let s = s.split('@').next().unwrap_or("").split(" with ").next().unwrap_or("");
+    s.split_whitespace().filter(|w| !matches!(*w, "Intel" | "AMD" | "CPU" | "Processor" | "Gen") && !w.ends_with("-Core") && !w.ends_with("th")).collect::<Vec<_>>().join(" ")
+}
+
+/// «NVIDIA GeForce RTX 5070 Laptop GPU» → «RTX 5070».
+fn gpu_name(s: &str) -> String {
+    let s = s.replace("(R)", "").replace("(TM)", "").replace("(tm)", "");
+    // Linux пишет «AD107M [GeForce RTX 4060 Max-Q / Mobile]»: название в скобках
+    let s = s.split_once('[').and_then(|(_, r)| r.split([']', '/']).next()).unwrap_or(&s);
+    let s = s.split_whitespace().filter(|w| !matches!(*w, "Max-Q" | "NVIDIA" | "GeForce" | "AMD" | "Laptop" | "GPU" | "Corporation")).collect::<Vec<_>>().join(" ");
+    s.strip_prefix("Radeon RX").map(|r| format!("RX{r}")).unwrap_or(s)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -218,449 +359,414 @@ fn char_w(ui: &Ui, size: f32) -> f32 {
 pub fn show(ui: &mut Ui, c: &mut PanelCtx) {
     let full = ui.available_rect_before_wrap();
     ui.allocate_rect(full, Sense::hover());
-    header(ui, Rect::from_min_size(full.min, Vec2::new(full.width(), 30.0)), c);
-    let area = Rect::from_min_max(full.min + Vec2::new(0.0, 40.0), full.max);
-    let b = c.st.btop.clone();
-    let has_gpu = b.gpu && !c.sh.snapshot.gpus.is_empty();
+    let sh = c.sh;
+    let frozen = c.ui.frozen.take();
+    let (snap, hist) = match &frozen {
+        Some(f) => (&f.0, &f.1),
+        None => (&sh.snapshot, &sh.history),
+    };
+    let wide = full.width() >= 1100.0;
+    let pad = if wide { 28.0 } else { 16.0 };
+    let head = Rect::from_min_size(full.min + Vec2::new(pad, 12.0), Vec2::new(full.width() - pad * 2.0, 36.0));
+    let mut toggled = header(ui, head, c, snap, frozen.is_some());
+    // Пробел — пауза, если не печатают в поиске
+    toggled |= ui.memory(|m| m.focused().is_none()) && ui.input(|i| i.key_pressed(egui::Key::Space));
 
-    let cpu_h = if b.cpu { (area.height() * 0.34).clamp(170.0, 360.0) } else { 0.0 };
+    let l = Look::new(ui, c, snap, hist);
+    let gap = Vec2::new(if wide { 32.0 } else { 20.0 }, if full.height() >= 700.0 { 26.0 } else { 18.0 });
+    let area = Rect::from_min_max(Pos2::new(head.left(), head.bottom() + 20.0), Pos2::new(head.right(), full.bottom() - 20.0));
+    blocks(ui, c, &l, area, gap);
+
+    c.ui.frozen = if toggled { frozen.is_none().then(|| Box::new((snap.clone(), hist.clone()))) } else { frozen };
+}
+
+fn blocks(ui: &mut Ui, c: &mut PanelCtx, l: &Look, area: Rect, gap: Vec2) {
+    let b = c.st.btop.clone();
+    let gpu = b.gpu && !l.snap.gpus.is_empty();
+    let left_any = b.mem || b.disks || b.net || gpu;
+    let mut rest = area;
     if b.cpu {
-        cpu_box(ui, Rect::from_min_size(area.min, Vec2::new(area.width(), cpu_h)), c, &b);
+        let h = if left_any || b.procs { (area.height() * 0.385).clamp(130.0, 420.0) } else { area.height() };
+        cpu_block(ui, l, Rect::from_min_size(area.min, Vec2::new(area.width(), h)), gap.x, c.st.refresh_ms);
+        rest.min.y += h + gap.y;
     }
-    let rest = Rect::from_min_max(Pos2::new(area.left(), area.top() + if b.cpu { cpu_h + GAP + 8.0 } else { 0.0 }), area.max);
     if rest.height() < 60.0 {
         return;
     }
-    let left_any = b.mem || b.disks || b.net || has_gpu;
-    let (left, right) = match (left_any, b.procs) {
-        (true, true) => {
-            let lw = (rest.width() * 0.5).max(360.0).min(rest.width() - 320.0).max(rest.width() * 0.4);
-            (Some(Rect::from_min_size(rest.min, Vec2::new(lw, rest.height()))), Some(Rect::from_min_max(Pos2::new(rest.left() + lw + GAP, rest.top()), rest.max)))
-        }
-        (true, false) => (Some(rest), None),
-        (false, true) => (None, Some(rest)),
-        (false, false) => (None, None),
-    };
-    if let Some(l) = left {
-        // Ряды слева: [память | диски], сеть, GPU
-        let mut rows: Vec<(u8, f32)> = Vec::new();
-        if b.mem || b.disks {
-            rows.push((0, 1.25));
-        }
-        if b.net {
-            rows.push((1, 1.0));
-        }
-        if has_gpu {
-            rows.push((2, 0.6 + 0.45 * c.sh.snapshot.gpus.len().min(2) as f32));
-        }
-        let total: f32 = rows.iter().map(|r| r.1).sum();
-        let avail = l.height() - GAP * 1.5 * (rows.len().saturating_sub(1)) as f32;
-        let mut y = l.top();
-        for (kind, w) in rows {
-            let h = avail * w / total;
-            let r = Rect::from_min_size(Pos2::new(l.left(), y), Vec2::new(l.width(), h));
-            y += h + GAP * 1.5;
-            match kind {
-                0 => {
-                    if b.mem && b.disks {
-                        let mw = (r.width() * 0.5 - GAP / 2.0).floor();
-                        mem_box(ui, Rect::from_min_size(r.min, Vec2::new(mw, r.height())), c, &b);
-                        disks_box(ui, Rect::from_min_max(Pos2::new(r.left() + mw + GAP, r.top()), r.max), c, &b);
-                    } else if b.mem {
-                        mem_box(ui, r, c, &b);
-                    } else {
-                        disks_box(ui, r, c, &b);
-                    }
-                }
-                1 => net_box(ui, r, c, &b),
-                _ => gpu_box(ui, r, c, &b),
-            }
-        }
+    let (mut left, mut right) = (rest, rest);
+    if left_any && b.procs {
+        let w = ((rest.width() - gap.x) * if rest.width() < 760.0 { 0.44 } else { 0.49 }).floor();
+        left.max.x = rest.left() + w;
+        right.min.x = left.max.x + gap.x;
     }
-    if let Some(r) = right {
-        proc_box(ui, r, c);
+    if left_any {
+        backing(ui, l, left);
+        left_column(ui, l, left, gap, &b, gpu);
+    }
+    if b.procs {
+        backing(ui, l, right);
+        proc_block(ui, c, l, right);
     }
 }
 
-/// Верхняя строка: имя, часы, интервал, кнопки.
-fn header(ui: &mut Ui, rect: Rect, c: &mut PanelCtx) {
+/// Верхняя строка: имя, железо, кнопки. Возвращает true, если нажали паузу.
+fn header(ui: &mut Ui, rect: Rect, c: &mut PanelCtx, snap: &Snapshot, paused: bool) -> bool {
     let pal = theme::pal(ui.ctx());
-    let sh = c.sh;
+    let mut toggled = false;
     ui.scope_builder(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
-      egui::Sides::new().shrink_left().truncate().show(ui, |ui| {
-        super::logo(ui, 20.0, pal.accent);
-        ui.label(RichText::new("SysMon").size(15.0).family(theme::semibold()));
-        ui.label(RichText::new(format!("{} · {} · работает {}", sh.snapshot.system.hostname, sh.snapshot.system.os, fmt_duration(sh.snapshot.system.uptime_s))).size(12.0).color(pal.dim));
-        if let Some((m, at)) = &c.ui.message {
-            if ui.input(|i| i.time) - at < 6.0 {
-                ui.label(RichText::new(m).size(12.0).color(pal.warn));
-            }
-        }
-      }, |ui| {
-            if ui.button("☰ Обычный вид").on_hover_text("Вернуть меню и разделы (Ctrl+B)").clicked() {
-                c.st.ui_mode = UiMode::Classic;
-            }
-            ui.menu_button("⛭", |ui| {
-                if ui.button("⛭ Настройки…").clicked() {
-                    c.ui.show_settings = true;
-                    ui.close();
-                }
-                if ui.button("🖵 Оверлей: показатели…").clicked() {
-                    c.ui.show_overlay_settings = true;
-                    ui.close();
-                }
-                if ui.button("🖼 Обои и стекло…").clicked() {
-                    c.ui.show_photo_settings = true;
-                    ui.close();
-                }
-            })
-            .response
-            .on_hover_text("Настройки, оверлей, обои");
-            egui::containers::menu::MenuButton::new("🎨")
-                .config(egui::containers::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside))
-                .ui(ui, |ui| {
-                    ui.set_width(452.0);
+        ui.spacing_mut().button_padding = Vec2::new(14.0, 8.0);
+        ui.spacing_mut().item_spacing.x = 10.0;
+        let btn = |s: &str| RichText::new(s).font(mono(13.0));
+        let now = ui.input(|i| i.time);
+        let (status, color) = match &c.ui.message {
+            Some((m, at)) if now - at < 6.0 => (m.clone(), pal.warn),
+            _ if paused => ("Пауза. Показания замерли, сбор идёт дальше".into(), pal.warn),
+            _ => (hardware(snap), pal.dim),
+        };
+        egui::Sides::new().height(rect.height()).shrink_left().truncate().show(
+            ui,
+            |ui| {
+                ui.label(RichText::new("SysMon").font(bold(18.0)));
+                ui.add_space(6.0);
+                ui.label(RichText::new(status).font(mono(13.0)).color(color));
+            },
+            |ui| {
+                menu(ui, btn("Настройки"), 290.0, |ui| settings_menu(ui, c));
+                menu(ui, btn("Тема"), 452.0, |ui| {
                     let h = (ui.ctx().content_rect().height() - 110.0).max(240.0);
                     egui::ScrollArea::vertical().min_scrolled_height(h).max_height(h).show(ui, |ui| super::appearance_ui(ui, c.st));
-                })
-                .0
-                .on_hover_text("Тема оформления");
-            ui.menu_button("⊞ Блоки", |ui| {
-                let b = &mut c.st.btop;
-                ui.checkbox(&mut b.cpu, "CPU и ядра");
-                ui.checkbox(&mut b.mem, "Память");
-                ui.checkbox(&mut b.disks, "Диски");
-                ui.checkbox(&mut b.net, "Сеть");
-                ui.checkbox(&mut b.gpu, "Видеокарта");
-                ui.checkbox(&mut b.procs, "Процессы");
-                ui.separator();
-                ui.checkbox(&mut b.cells, "Графики из ячеек, как в терминале");
-            });
-            let ov = c.st.overlay.enabled;
-            if ui.selectable_label(ov, "🖵 Оверлей").on_hover_text("Ctrl+Shift+O — оверлей поверх всех окон").clicked() {
-                c.st.overlay.enabled = !ov;
-            }
-            // Интервал: «−» / «+», как в btop
-            const STEPS: [u64; 7] = [250, 500, 1000, 1500, 2000, 3000, 5000];
-            let i = STEPS.iter().position(|s| *s >= c.st.refresh_ms).unwrap_or(STEPS.len() - 1);
-            if ui.small_button("+").on_hover_text("Реже").clicked() {
-                c.st.refresh_ms = STEPS[(i + 1).min(STEPS.len() - 1)];
-            }
-            ui.label(RichText::new(format!("{} мс", c.st.refresh_ms)).font(mono(12.0)).color(pal.text));
-            if ui.small_button("−").on_hover_text("Чаще").clicked() {
-                c.st.refresh_ms = STEPS[i.saturating_sub(1)];
-            }
-            ui.add_space(8.0);
-            let now = chrono::Local::now();
-            if rect.width() > 900.0 {
-                ui.label(RichText::new(now.format("%H:%M:%S").to_string()).font(mono(14.0)).color(pal.text));
-            }
-      });
+                });
+                let hint = "Остановить показания, чтобы спокойно рассмотреть (пробел)";
+                toggled = ui.button(btn(if paused { "Дальше" } else { "Пауза" })).on_hover_text(hint).clicked();
+            },
+        );
     });
+    toggled
 }
 
-fn cpu_box(ui: &mut Ui, rect: Rect, c: &mut PanelCtx, b: &crate::settings::BtopSettings) {
-    let pal = theme::pal(ui.ctx());
-    let snap = &c.sh.snapshot;
-    let cpu = &snap.cpu;
-    let mut right = format!("{} ядер / {} потоков", snap.system.cores_physical, snap.system.cores_logical);
-    if cpu.avg_freq_mhz > 0 {
-        right = format!("{} · {}", Unit::MHz.format(cpu.avg_freq_mhz as f64), right);
+/// «Core Ultra 9 275HX, RTX 5070, 32 ГБ. Работает 6 ч 12 мин»
+fn hardware(snap: &Snapshot) -> String {
+    let mut parts = vec![cpu_name(&snap.system.cpu_brand)];
+    parts.extend(main_gpu(&snap.gpus).map(|i| gpu_name(&snap.gpus[i].name)));
+    if snap.memory.total > 0 {
+        parts.push(ram(snap.memory.total));
     }
-    let inner = frame_box(ui, rect, "1", "cpu", &right, widgets::C_CPU());
-    let n = cpu.per_core.len().max(1);
-    // Справа — ядра столбиками
-    let info_h = 38.0;
-    let avail_h = inner.height() - info_h - 18.0;
-    let rows = ((avail_h / 16.0).floor() as usize).max(1);
-    let ncols = n.div_ceil(rows);
-    // Мало ядер — строки повыше, мини-графики виднее
-    let rows = if ncols == 1 { n } else { rows };
-    let row_h = if ncols == 1 { (avail_h / n as f32).clamp(16.0, 30.0) } else { 16.0 };
-    let col_w = 132.0;
-    let cores_w = (ncols as f32 * col_w + 16.0).min(inner.width() * 0.62).max(200.0f32.min(inner.width() * 0.5));
-    let cores_rect = Rect::from_min_max(Pos2::new(inner.right() - cores_w, inner.top() - 2.0), inner.max);
-    let graph_rect = Rect::from_min_max(inner.min + Vec2::new(0.0, 0.0), Pos2::new(cores_rect.left() - GAP * 2.0, inner.bottom()));
-
-    // Большой график общей загрузки + температура линией
-    let hist = &c.sh.history;
-    if graph_rect.width() > 40.0 {
-        graph(ui, graph_rect, hist.get("cpu.total"), Some(100.0), &heat_grad, b.cells, false);
-        if hist.get("cpu.temp").is_some() {
-            line_overlay(ui, graph_rect, hist.get("cpu.temp"), 110.0, widgets::C_TEMP().gamma_multiply(0.9), b.cells);
-        }
-        let tr = text(ui, graph_rect.left_top() + Vec2::new(4.0, 2.0), Align2::LEFT_TOP, format!("{:>3.0}%", cpu.total), 22.0, pal.text);
-        let mut y = tr.bottom() + 2.0;
-        if let Some(t) = cpu.package_temp {
-            text(ui, Pos2::new(tr.left(), y), Align2::LEFT_TOP, format!("{t:.0}°C"), 12.0, widgets::C_TEMP());
-            y += 16.0;
-        }
-        if let Some(p) = cpu.package_power {
-            text(ui, Pos2::new(tr.left(), y), Align2::LEFT_TOP, format!("⚡ {p:.0} W"), 12.0, pal.dim);
-        }
-    }
-
-    // Панель ядер во вложенной рамке
-    let p = ui.painter();
-    p.rect_stroke(cores_rect, 7.0, Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
-    let cr = cores_rect.shrink2(Vec2::new(8.0, 6.0));
-    let cw = char_w(ui, 11.5);
-    let brand = snap.system.cpu_brand.trim();
-    text(ui, cr.left_top(), Align2::LEFT_TOP, clip(brand, (cr.width() / cw) as usize), 11.5, pal.text);
-    let mut y = cr.top() + 18.0;
-    let ncols = ncols.max(1);
-    let col_w = cr.width() / ncols as f32;
-    let label_w = cw * 4.0;
-    let pct_w = cw * 4.5;
-    for (i, v) in cpu.per_core.iter().enumerate() {
-        let col = i / rows;
-        let row = i % rows;
-        let x = cr.left() + col as f32 * col_w;
-        let yy = y + row as f32 * row_h;
-        if yy + row_h > cr.bottom() - 16.0 {
-            continue;
-        }
-        text(ui, Pos2::new(x, yy + row_h / 2.0), Align2::LEFT_CENTER, format!("C{i}"), 11.0, pal.dim);
-        let gw = (col_w - label_w - pct_w - 8.0).max(10.0);
-        let g = Rect::from_min_size(Pos2::new(x + label_w, yy + 2.0), Vec2::new(gw, row_h - 4.0));
-        graph(ui, g, hist.get(&format!("cpu.core{i}")), Some(100.0), &heat_grad, false, false);
-        text(ui, Pos2::new(g.right() + pct_w, yy + row_h / 2.0), Align2::RIGHT_CENTER, format!("{v:.0}%"), 11.0, widgets::heat(v / 100.0));
-    }
-    y = cr.bottom() - 13.0;
-    let mut bits = vec![format!("Процессов {}", snap.system.process_count)];
-    if snap.system.thread_count > 0 {
-        bits.push(format!("потоков {}", snap.system.thread_count));
-    }
-    if let Some(l) = snap.system.load_avg {
-        bits.push(format!("LAV {:.2} {:.2} {:.2}", l[0], l[1], l[2]));
-    }
-    if let Some(bat) = &snap.battery {
-        bits.push(format!("🔋 {:.0}%", bat.percent));
-    }
-    text(ui, Pos2::new(cr.left(), y), Align2::LEFT_TOP, clip(&bits.join(" · "), (cr.width() / char_w(ui, 10.5)) as usize), 10.5, pal.dim);
+    parts.retain(|p| !p.is_empty());
+    format!("{}. Работает {}", parts.join(", "), uptime(snap.system.uptime_s))
 }
 
-fn mem_box(ui: &mut Ui, rect: Rect, c: &mut PanelCtx, b: &crate::settings::BtopSettings) {
-    let pal = theme::pal(ui.ctx());
-    let m = &c.sh.snapshot.memory;
-    let inner = frame_box(ui, rect, "2", "mem", &format!("всего {}", fmt_bytes(m.total as f64)), widgets::C_MEM());
-    let hist = &c.sh.history;
-    let pct = |a: u64, t: u64| if t > 0 { a as f32 * 100.0 / t as f32 } else { 0.0 };
-    let mut items: Vec<(&str, u64, f32, &str, Color32)> = vec![
-        ("Занято", m.used, pct(m.used, m.total), "mem.pct", widgets::C_MEM()),
-        ("Свободно", m.available, pct(m.available, m.total), "", widgets::GOOD()),
-    ];
-    if m.swap_total > 0 {
-        items.push(("Подкачка", m.swap_used, pct(m.swap_used, m.swap_total), "swap.pct", widgets::C_DISK()));
-    }
-    let each = inner.height() / items.len() as f32;
-    for (i, (name, bytes, p, id, col)) in items.into_iter().enumerate() {
-        let top = inner.top() + i as f32 * each;
-        let vr = text(ui, Pos2::new(inner.right(), top), Align2::RIGHT_TOP, format!("{}  {:>3.0}%", fmt_bytes(bytes as f64), p), 12.0, pal.text);
-        let room = ((vr.left() - inner.left() - 6.0) / char_w(ui, 12.0)).max(0.0) as usize;
-        if room >= 3 {
-            text(ui, Pos2::new(inner.left(), top), Align2::LEFT_TOP, clip(name, room), 12.0, pal.dim);
-        }
-        let g = Rect::from_min_max(Pos2::new(inner.left(), top + 18.0), Pos2::new(inner.right(), top + each - 6.0));
-        let grad = tone_grad(col, pal.card);
-        if g.height() > 10.0 {
-            if id.is_empty() {
-                // Свободная память: история как 100 − занято
-                let data: Option<VecDeque<f32>> = hist.get("mem.pct").map(|d| d.iter().map(|v| 100.0 - v).collect());
-                graph(ui, g, data.as_ref(), Some(100.0), &grad, b.cells, false);
-            } else {
-                graph(ui, g, hist.get(id), Some(100.0), &grad, b.cells, false);
-            }
-        } else {
-            meter(ui, Rect::from_min_size(g.min, Vec2::new(g.width(), 6.0)), p / 100.0, &grad);
-        }
-    }
-}
-
-fn disks_box(ui: &mut Ui, rect: Rect, c: &mut PanelCtx, b: &crate::settings::BtopSettings) {
-    let pal = theme::pal(ui.ctx());
-    let snap = &c.sh.snapshot;
-    let (r, w) = snap.disks.iter().fold((0.0, 0.0), |a, d| (a.0 + d.read_bps, a.1 + d.write_bps));
-    let inner = frame_box(ui, rect, "3", "disks", &format!("⬇{} ⬆{}", short_rate(r), short_rate(w)), widgets::C_DISK());
-    let hist = &c.sh.history;
-    // Сверху — общий ввод-вывод зеркально
-    let io_h = (inner.height() * 0.3).clamp(0.0, 70.0);
-    if io_h > 20.0 {
-        let half = io_h / 2.0;
-        let up = Rect::from_min_size(inner.min, Vec2::new(inner.width(), half));
-        let dn = Rect::from_min_size(inner.min + Vec2::new(0.0, half), Vec2::new(inner.width(), half));
-        let g1 = tone_grad(widgets::C_DISK(), pal.card);
-        let g2 = tone_grad(widgets::C_NET2(), pal.card);
-        let mx = max2(hist.get("disk.total.read"), hist.get("disk.total.write"));
-        graph(ui, up, hist.get("disk.total.read"), Some(mx), &g1, b.cells, false);
-        graph(ui, dn, hist.get("disk.total.write"), Some(mx), &g2, b.cells, true);
-        text(ui, up.left_top(), Align2::LEFT_TOP, "чтение", 10.0, pal.dim);
-        text(ui, dn.left_bottom(), Align2::LEFT_BOTTOM, "запись", 10.0, pal.dim);
-    }
-    let mut disks: Vec<&DiskInfo> = snap.disks.iter().filter(|d| d.total > 0).collect();
-    disks.sort_by_key(|d| (d.removable, d.mount.clone()));
-    let list = Rect::from_min_max(inner.min + Vec2::new(0.0, if io_h > 20.0 { io_h + 6.0 } else { 0.0 }), inner.max);
-    let cw = char_w(ui, 11.5);
-    let per = 34.0;
-    let fit = ((list.height() / per).floor() as usize).max(1);
-    for (i, d) in disks.iter().take(fit).enumerate() {
-        let y = list.top() + i as f32 * per;
-        let used = d.total - d.available;
-        let frac = used as f32 / d.total as f32;
-        let name = d.mount.trim_end_matches(['\\', '/']);
-        let name = if name.is_empty() { d.mount.as_str() } else { name };
-        let left = format!("{} {}", name, if d.kind == "?" { "" } else { d.kind.as_str() });
-        text(ui, Pos2::new(list.left(), y), Align2::LEFT_TOP, clip(&left, 14), 11.5, pal.text);
-        let io = format!("⬇{} ⬆{}", short_rate(d.read_bps), short_rate(d.write_bps));
-        let mut right = io;
-        if let Some(t) = d.temp {
-            right = format!("{t:.0}°C  {right}");
-        }
-        let maxc = ((list.width() / cw) as usize).saturating_sub(15);
-        text(ui, Pos2::new(list.right(), y), Align2::RIGHT_TOP, clip(&right, maxc), 11.0, pal.dim);
-        let tr = text(ui, Pos2::new(list.right(), y + 20.0), Align2::RIGHT_CENTER, format!("{} / {} {:>3.0}%", fmt_bytes(used as f64), fmt_bytes(d.total as f64), frac * 100.0), 10.5, pal.dim);
-        let mr = Rect::from_min_max(Pos2::new(list.left(), y + 16.0), Pos2::new((tr.left() - 8.0).max(list.left() + 20.0), y + 24.0));
-        meter(ui, mr, frac, &heat_grad);
-    }
-    if disks.len() > fit {
-        text(ui, list.right_bottom(), Align2::RIGHT_BOTTOM, format!("+ ещё {}", disks.len() - fit), 10.5, pal.dim);
-    }
-}
-
-fn net_box(ui: &mut Ui, rect: Rect, c: &mut PanelCtx, b: &crate::settings::BtopSettings) {
-    let pal = theme::pal(ui.ctx());
-    let snap = &c.sh.snapshot;
-    let (rx, tx) = snap.networks.iter().fold((0.0, 0.0), |a, n| (a.0 + n.rx_bps, a.1 + n.tx_bps));
-    let (trx, ttx) = snap.networks.iter().fold((0u64, 0u64), |a, n| (a.0 + n.rx_total, a.1 + n.tx_total));
-    // Самый активный адаптер — для подписи
-    let busiest = snap.networks.iter().max_by(|a, b| (a.rx_bps + a.tx_bps).total_cmp(&(b.rx_bps + b.tx_bps)));
-    let label = busiest.filter(|n| n.rx_bps + n.tx_bps > 0.0).map(|n| n.name.clone()).unwrap_or_else(|| "все адаптеры".into());
-    let inner = frame_box(ui, rect, "4", "net", &clip(&label, 28), widgets::C_NET());
-    let hist = &c.sh.history;
-    let info_w = (inner.width() * 0.3).clamp(130.0, 200.0);
-    let g = Rect::from_min_max(inner.min, Pos2::new(inner.right() - info_w - GAP, inner.bottom()));
-    let half = g.height() / 2.0;
-    let up = Rect::from_min_size(g.min, Vec2::new(g.width(), half - 1.0));
-    let dn = Rect::from_min_max(Pos2::new(g.left(), g.top() + half + 1.0), g.max);
-    let rxd = hist.get("net.total.rx");
-    let txd = hist.get("net.total.tx");
-    let mx_rx = rxd.map(|d| d.iter().cloned().fold(0.0f32, f32::max)).unwrap_or(0.0).max(1024.0);
-    let mx_tx = txd.map(|d| d.iter().cloned().fold(0.0f32, f32::max)).unwrap_or(0.0).max(1024.0);
-    graph(ui, up, rxd, Some(mx_rx * 1.1), &tone_grad(widgets::C_NET(), pal.card), b.cells, false);
-    graph(ui, dn, txd, Some(mx_tx * 1.1), &tone_grad(widgets::C_NET2(), pal.card), b.cells, true);
-    ui.painter().line_segment([Pos2::new(g.left(), g.center().y), Pos2::new(g.right(), g.center().y)], Stroke::new(1.0, pal.border));
-    text(ui, up.left_top() + Vec2::new(2.0, 0.0), Align2::LEFT_TOP, format!("пик {}", short_rate(mx_rx as f64)), 10.0, pal.dim);
-    text(ui, dn.left_bottom() + Vec2::new(2.0, 0.0), Align2::LEFT_BOTTOM, format!("пик {}", short_rate(mx_tx as f64)), 10.0, pal.dim);
-    // Справа цифры
-    let ir = Rect::from_min_max(Pos2::new(inner.right() - info_w, inner.top()), inner.max);
-    let mut y = ir.top();
-    let line = |y: &mut f32, a: &str, v: String, col: Color32, big: bool| {
-        text(ui, Pos2::new(ir.left(), *y), Align2::LEFT_TOP, a, 11.0, pal.dim);
-        text(ui, Pos2::new(ir.right(), *y), Align2::RIGHT_TOP, v, if big { 14.0 } else { 11.0 }, col);
-        *y += if big { 20.0 } else { 15.0 };
-    };
-    line(&mut y, "⬇ приём", Unit::BytesPerSec.format(rx), widgets::C_NET(), true);
-    line(&mut y, "всего", fmt_bytes(trx as f64), pal.text, false);
-    y += 6.0;
-    line(&mut y, "⬆ отдача", Unit::BytesPerSec.format(tx), widgets::C_NET2(), true);
-    line(&mut y, "всего", fmt_bytes(ttx as f64), pal.text, false);
-    if let Some(n) = busiest {
-        if let Some(ip) = n.ips.iter().find(|ip| ip.contains('.')) {
-            y += 6.0;
-            if y + 14.0 < ir.bottom() {
-                text(ui, Pos2::new(ir.left(), y), Align2::LEFT_TOP, clip(ip, 24), 10.5, pal.dim);
-            }
-        }
-    }
-}
-
-fn gpu_box(ui: &mut Ui, rect: Rect, c: &mut PanelCtx, b: &crate::settings::BtopSettings) {
-    let pal = theme::pal(ui.ctx());
-    let gpus = &c.sh.snapshot.gpus;
-    let title = gpus.first().map(|g| g.name.clone()).unwrap_or_default();
-    let inner = frame_box(ui, rect, "5", "gpu", &clip(&title, 36), widgets::C_GPU());
-    let hist = &c.sh.history;
-    let each = inner.height() / gpus.len().min(2) as f32;
-    for (i, g) in gpus.iter().take(2).enumerate() {
-        let r = Rect::from_min_size(Pos2::new(inner.left(), inner.top() + i as f32 * each), Vec2::new(inner.width(), each - if i + 1 < gpus.len().min(2) { 8.0 } else { 0.0 }));
-        let info_w = (r.width() * 0.42).clamp(170.0, 280.0);
-        let gr = Rect::from_min_max(r.min, Pos2::new(r.right() - info_w - GAP, r.bottom()));
-        graph(ui, gr, hist.get(&format!("gpu{i}.util")), Some(100.0), &heat_grad, b.cells, false);
-        if g.temp.is_some() {
-            line_overlay(ui, gr, hist.get(&format!("gpu{i}.temp")), 110.0, widgets::C_TEMP().gamma_multiply(0.9), b.cells);
-        }
-        if gpus.len() > 1 {
-            text(ui, gr.left_top() + Vec2::new(2.0, 0.0), Align2::LEFT_TOP, clip(&g.name, 30), 10.5, pal.dim);
-        }
-        text(ui, gr.left_bottom() + Vec2::new(2.0, -2.0), Align2::LEFT_BOTTOM, format!("{:>3.0}%", g.util.unwrap_or(0.0)), 18.0, pal.text);
-        let ir = Rect::from_min_max(Pos2::new(r.right() - info_w, r.top()), r.max);
-        let mut y = ir.top();
-        let mw = ir.width() * 0.45;
-        let mut row = |name: &str, frac: Option<f32>, val: String, ui: &Ui| {
-            if y + 14.0 > ir.bottom() {
-                return;
-            }
-            text(ui, Pos2::new(ir.left(), y), Align2::LEFT_TOP, name, 11.0, pal.dim);
-            if let Some(f) = frac {
-                meter(ui, Rect::from_min_size(Pos2::new(ir.left() + 44.0, y + 3.0), Vec2::new(mw, 8.0)), f, &heat_grad);
-            }
-            text(ui, Pos2::new(ir.right(), y), Align2::RIGHT_TOP, val, 11.0, pal.text);
-            y += 16.0;
-        };
-        if let (Some(u), Some(t)) = (g.mem_used, g.mem_total) {
-            row("VRAM", Some(u as f32 / t.max(1) as f32), fmt_bytes(u as f64), ui);
-        } else if let Some(u) = g.mem_used {
-            row("VRAM", None, fmt_bytes(u as f64), ui);
-        }
-        if let Some(t) = g.temp {
-            let hs = g.hotspot_temp.map(|h| format!("/{h:.0}")).unwrap_or_default();
-            row("темп", Some(t / 110.0), format!("{t:.0}{hs}°C"), ui);
-        }
-        if let Some(p) = g.power_w {
-            let f = g.power_limit_w.map(|l| p / l.max(1.0));
-            row("мощн", f, format!("{p:.0} W"), ui);
-        }
-        if let Some(f) = g.fan_pct {
-            let rpm = g.fan_rpm.map(|r| format!(" {r}")).unwrap_or_default();
-            row("вент", Some(f / 100.0), format!("{f:.0}%{rpm}"), ui);
-        }
-        if let Some(cl) = g.core_clock_mhz {
-            row("ядро", None, Unit::MHz.format(cl as f64), ui);
-        }
-        if let Some(e) = g.encoder.filter(|e| *e > 0.0) {
-            row("NVENC", Some(e / 100.0), format!("{e:.0}%"), ui);
-        }
-    }
-}
-
-fn proc_box(ui: &mut Ui, rect: Rect, c: &mut PanelCtx) {
-    use procs::SortBy;
-    let pal = theme::pal(ui.ctx());
-    let snap = &c.sh.snapshot;
-    let right = format!("{} процессов", snap.processes.len());
-    let inner = frame_box(ui, rect, "6", "proc", &right, pal.accent);
-    let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::top_down(egui::Align::Min)));
-    ui.set_clip_rect(inner.expand(2.0));
-    ui.style_mut().interaction.selectable_labels = false;
-    ui.spacing_mut().item_spacing = Vec2::new(6.0, 0.0);
-    // Фильтр и действия
-    let narrow = inner.width() < 420.0;
-    ui.horizontal(|ui| {
-        ui.add(egui::TextEdit::singleline(&mut c.ui.proc_filter).hint_text("🔍 фильтр: имя, PID, путь").desired_width((inner.width() - if narrow { 90.0 } else { 220.0 }).clamp(80.0, 260.0)).font(mono(12.0)));
-        let sel = c.ui.selected_pid.and_then(|pid| snap.processes.iter().find(|p| p.pid == pid));
-        ui.add_enabled_ui(sel.is_some(), |ui| {
-            if ui.small_button(if narrow { "ℹ" } else { "ℹ Подробно" }).on_hover_text("Подробности о выбранном процессе").clicked() {
-                c.ui.details_pid = c.ui.selected_pid;
-            }
-            if ui.small_button(if narrow { "⛔" } else { "⛔ Снять" }).on_hover_text("Завершить выбранный процесс").clicked() {
-                if let Some(p) = sel {
-                    let _ = c.cmd.send(Command::Kill(p.pid));
-                }
-            }
+fn menu(ui: &mut Ui, title: RichText, width: f32, add: impl FnOnce(&mut Ui)) {
+    egui::containers::menu::MenuButton::new(title)
+        .config(egui::containers::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside))
+        .ui(ui, |ui| {
+            ui.set_width(width);
+            add(ui);
         });
-    });
-    ui.add_space(6.0);
+}
 
+fn settings_menu(ui: &mut Ui, c: &mut PanelCtx) {
+    let row = |ui: &mut Ui, s: &str| ui.add(egui::Button::new(s).frame(false).min_size(Vec2::new(ui.available_width(), 28.0))).clicked();
+    let windows = [("Все настройки", &mut c.ui.show_settings), ("Показатели оверлея", &mut c.ui.show_overlay_settings), ("Обои и стекло", &mut c.ui.show_photo_settings)];
+    for (name, open) in windows {
+        if row(ui, name) {
+            *open = true;
+            ui.close();
+        }
+    }
+    if row(ui, "Обычный вид (Ctrl+B)") {
+        c.st.ui_mode = UiMode::Classic;
+        ui.close();
+    }
+    ui.separator();
+    ui.checkbox(&mut c.st.overlay.enabled, "Оверлей поверх окон (Ctrl+Shift+O)");
+    ui.checkbox(&mut c.st.btop.cells, "Графики из точек");
+    ui.horizontal(|ui| {
+        const STEPS: [u64; 7] = [250, 500, 1000, 1500, 2000, 3000, 5000];
+        let i = STEPS.iter().position(|s| *s >= c.st.refresh_ms).unwrap_or(STEPS.len() - 1);
+        ui.label("Обновлять каждые");
+        if ui.small_button("−").on_hover_text("Чаще").clicked() {
+            c.st.refresh_ms = STEPS[i.saturating_sub(1)];
+        }
+        ui.label(format!("{} с", num(c.st.refresh_ms as f64 / 1000.0, 2).trim_end_matches('0').trim_end_matches(',')));
+        if ui.small_button("+").on_hover_text("Реже").clicked() {
+            c.st.refresh_ms = STEPS[(i + 1).min(STEPS.len() - 1)];
+        }
+    });
+    ui.separator();
+    ui.label(RichText::new("Что показывать").size(12.0).weak());
+    let b = &mut c.st.btop;
+    for (on, name) in [(&mut b.cpu, "Процессор и ядра"), (&mut b.gpu, "Видеокарта"), (&mut b.mem, "Память"), (&mut b.disks, "Диски"), (&mut b.net, "Сеть"), (&mut b.procs, "Процессы")] {
+        ui.checkbox(on, name);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Блоки
+
+fn cpu_block(ui: &mut Ui, l: &Look, rect: Rect, gap: f32, refresh_ms: u64) {
+    backing(ui, l, rect);
+    let (snap, cpu, dim) = (l.snap, &l.snap.cpu, l.pal.dim);
+    let n = cpu.per_core.len();
+    // Ядра справа: столбцов столько, чтобы строки были не ниже 26 точек
+    let rows = ((rect.height() / 26.0).floor() as usize).max(1);
+    let cols = n.div_ceil(rows).clamp(1, ((rect.width() * 0.41 / 76.0) as usize).max(1));
+    let cores_w = if n == 0 { 0.0 } else { (cols as f32 * 190.0).min(rect.width() * 0.41) };
+    let g = Rect::from_min_max(rect.min, Pos2::new(rect.right() - if n == 0 { 0.0 } else { cores_w + gap }, rect.bottom()));
+
+    let mut parts = Vec::new();
+    parts.extend(cpu.package_temp.map(|t| (format!("{t:.0}°"), l.temp(t))));
+    parts.extend(cpu.package_power.map(|p| (format!("{p:.0} Вт"), dim)));
+    if cpu.avg_freq_mhz > 0 {
+        parts.push((format!("{} ГГц", num(cpu.avg_freq_mhz as f64 / 1000.0, 1)), dim));
+    }
+    parts.extend(snap.battery.as_ref().map(|b| (format!("батарея {:.0}%", b.percent), if b.percent < 15.0 && !b.ac_online { l.pal.bad } else { dim })));
+    heading(ui, l, g.min, g.width(), "Процессор", &format!("{:.0}%", cpu.total), l.ink(&l.heat, cpu.total / 100.0), &parts);
+    let plot = Rect::from_min_max(g.min + Vec2::new(0.0, HEAD), g.max - Vec2::new(0.0, 22.0));
+    graph(ui, l, plot, l.hist.get("cpu.total"), 100.0, &l.heat, false);
+    text(ui, g.left_bottom(), Align2::LEFT_BOTTOM, ago(columns(ui, plot.width()) as f64 * refresh_ms as f64 / 1000.0), 12.0, dim);
+    text(ui, g.right_bottom(), Align2::RIGHT_BOTTOM, "сейчас", 12.0, dim);
+    let mut rows_hint = vec![("Процессор", snap.system.cpu_brand.trim().to_string()), ("Ядра", format!("{}, потоков {}", snap.system.cores_physical, snap.system.cores_logical)), ("Процессы", thousands(snap.system.process_count as u64))];
+    if snap.system.thread_count > 0 {
+        rows_hint.push(("Потоки", thousands(snap.system.thread_count as u64)));
+    }
+    hint(ui, g, "cpu", rows_hint);
+
+    if n > 0 {
+        cores_block(ui, l, Rect::from_min_max(Pos2::new(rect.right() - cores_w, rect.top()), rect.max), cols);
+    }
+}
+
+/// Порядок и подписи ядер: сначала производительные (P), потом энергоэффективные (E).
+fn core_labels(n: usize, e_cores: &[bool]) -> Vec<(usize, String)> {
+    if e_cores.len() != n {
+        return (0..n).map(|i| (i, format!("C{}", i + 1))).collect();
+    }
+    let pick = |e: bool, ch: char| (0..n).filter(move |i| e_cores[*i] == e).enumerate().map(move |(k, i)| (i, format!("{ch}{}", k + 1)));
+    pick(false, 'P').chain(pick(true, 'E')).collect()
+}
+
+fn cores_block(ui: &mut Ui, l: &Look, rect: Rect, cols: usize) {
+    let cores = &l.snap.cpu.per_core;
+    let rows = cores.len().div_ceil(cols);
+    let row_h = (rect.height() / rows as f32).min(44.0);
+    let gap = 20.0f32.min(rect.width() / cols as f32 * 0.15);
+    let w = (rect.width() - gap * (cols - 1) as f32) / cols as f32;
+    let size = if row_h < 16.0 { 10.0 } else { 13.0 };
+    let cw = char_w(ui, size);
+    let (label_w, pct_w) = (cw * 4.0, cw * 5.0);
+    let (pitch, _) = cell(ui);
+    let mini_h = ((row_h - 8.0) / pitch).floor().min(5.0) * pitch;
+    for (k, (i, name)) in core_labels(cores.len(), &l.snap.system.e_cores).into_iter().enumerate() {
+        let v = cores[i];
+        let x = rect.left() + (k % cols) as f32 * (w + gap);
+        let cy = rect.top() + ((k / cols) as f32 + 0.5) * row_h;
+        text(ui, Pos2::new(x, cy), Align2::LEFT_CENTER, name, size, l.pal.dim);
+        text(ui, Pos2::new(x + w, cy), Align2::RIGHT_CENTER, format!("{v:.0}%"), size, l.ink(&l.heat, v / 100.0));
+        let mini = Rect::from_min_max(Pos2::new(x + label_w, cy - mini_h / 2.0), Pos2::new(x + w - pct_w, cy + mini_h / 2.0));
+        if mini.width() >= 25.0 && mini_h > 0.0 {
+            // Ядро целиком одного цвета: по нему видно, где жарко
+            let c = ramp(&l.heat, v / 100.0);
+            graph(ui, l, mini, l.hist.get(&format!("cpu.core{i}")), 100.0, &[c; 4], false);
+        }
+    }
+}
+
+/// Главная видеокарта: сначала отдельная, потом та, у которой больше памяти.
+/// Одной памяти мало: встроенная часто сообщает общую с системой.
+fn main_gpu(gpus: &[GpuInfo]) -> Option<usize> {
+    let own = |g: &GpuInfo| ["RTX", "GTX", "GeForce", "NVIDIA", "Radeon RX"].iter().any(|w| g.name.contains(w));
+    (0..gpus.len()).rev().max_by_key(|i| (own(&gpus[*i]), gpus[*i].mem_total.unwrap_or(0)))
+}
+
+/// Что поместится в левую колонку: число полос у памяти и дисков, рисовать ли графики.
+struct Fit {
+    bars: usize,
+    graph_h: f32,
+}
+
+/// `graphs` — сколько блоков с графиком, `bars` — сколько полос хочется, `extra` — прочая высота.
+fn fit(height: f32, gap: f32, graphs: usize, bars: usize, extra: f32) -> Fit {
+    let blocks = graphs + (bars > 0) as usize;
+    let fixed = extra + graphs as f32 * HEAD + gap * blocks.saturating_sub(1) as f32;
+    let mem = |n: usize| if n > 0 { HEAD + n as f32 * BAR - 14.0 } else { 22.0 };
+    for n in (0..=bars).rev() {
+        let free = height - fixed - if bars > 0 { mem(n) } else { 0.0 };
+        if graphs == 0 && free >= 0.0 {
+            return Fit { bars: n, graph_h: 0.0 };
+        }
+        let each = free / graphs.max(1) as f32;
+        if each >= if n > 2 { 44.0 } else { 20.0 } {
+            return Fit { bars: n, graph_h: each };
+        }
+    }
+    Fit { bars: 0, graph_h: 0.0 }
+}
+
+fn left_column(ui: &mut Ui, l: &Look, rect: Rect, gap: Vec2, b: &crate::settings::BtopSettings, gpu: bool) {
+    let disks = unique_disks(&l.snap.disks);
+    let want = if b.mem { 2 } else { 0 }.max(if b.disks { disks.len().min(if gpu || b.net { 4 } else { 64 }) } else { 0 });
+    let second = l.snap.gpus.len() > 1;
+    let f = fit(rect.height(), gap.y, gpu as usize + b.net as usize, want, if gpu && second { 28.0 } else { 0.0 });
+    let mut y = rect.top();
+    let graph_h = if f.graph_h > 0.0 { HEAD + f.graph_h } else { 24.0 };
+    let mut place = |h: f32| {
+        let r = Rect::from_min_size(Pos2::new(rect.left(), y), Vec2::new(rect.width(), h));
+        y += h + gap.y;
+        (r.bottom() <= rect.bottom() + 1.0).then_some(r)
+    };
+    if gpu {
+        if let Some(r) = place(graph_h + if second { 28.0 } else { 0.0 }) {
+            gpu_block(ui, l, r, second);
+        }
+    }
+    if b.mem || b.disks {
+        if let Some(r) = place(if f.bars > 0 { HEAD + f.bars as f32 * BAR - 14.0 } else { 22.0 }) {
+            let half = if b.mem && b.disks { (r.width() - gap.x) / 2.0 } else { r.width() };
+            if b.mem {
+                mem_block(ui, l, Rect::from_min_size(r.min, Vec2::new(half, r.height())), f.bars);
+            }
+            if b.disks {
+                disks_block(ui, l, Rect::from_min_max(Pos2::new(r.right() - half, r.top()), r.max), &disks, f.bars);
+            }
+        }
+    }
+    if b.net {
+        if let Some(r) = place(graph_h) {
+            net_block(ui, l, r);
+        }
+    }
+}
+
+fn gpu_block(ui: &mut Ui, l: &Look, rect: Rect, second: bool) {
+    let gpus = &l.snap.gpus;
+    let Some(i) = main_gpu(gpus) else { return };
+    let (g, dim) = (&gpus[i], l.pal.dim);
+    let util = g.util.unwrap_or(0.0);
+    let mut parts = Vec::new();
+    parts.extend(g.temp.map(|t| (format!("{t:.0}°"), l.temp(t))));
+    parts.extend(g.power_w.map(|p| (format!("{p:.0} Вт"), dim)));
+    match (g.mem_used, g.mem_total) {
+        (Some(u), Some(t)) if t > 0 => parts.push((part_of(u as f64, t as f64), dim)),
+        (Some(u), _) => parts.push((bytes(u as f64), dim)),
+        _ => {}
+    }
+    parts.extend(g.fan_pct.map(|f| (format!("вентилятор {f:.0}%"), dim)));
+    if g.util.is_none() {
+        parts.push(("загрузка неизвестна".into(), dim));
+    }
+    let big = g.util.map_or(String::new(), |u| format!("{u:.0}%"));
+    heading(ui, l, rect.min, rect.width(), "Видеокарта", &big, l.ink(&l.heat, util / 100.0), &parts);
+    let plot = Rect::from_min_max(rect.min + Vec2::new(0.0, HEAD), rect.max - Vec2::new(0.0, if second { 28.0 } else { 0.0 }));
+    graph(ui, l, plot, l.hist.get(&format!("gpu{i}.util")), 100.0, &l.heat, false);
+    if second {
+        // Остальные видеокарты одной строкой
+        let y = rect.bottom() - 7.0;
+        let others: Vec<String> = gpus.iter().enumerate().filter(|(k, _)| *k != i).map(|(_, g)| {
+            let name = gpu_name(&g.name);
+            format!("{} {}", if name.is_empty() { "вторая" } else { &name }, g.util.map_or("нет данных".into(), |u| format!("{u:.0}%")))
+        }).collect();
+        text(ui, Pos2::new(rect.left(), y), Align2::LEFT_CENTER, clip(&others.join(", "), (rect.width() / char_w(ui, 12.0)) as usize), 12.0, dim);
+    }
+    let watt = |p: f32| format!("{p:.0} Вт");
+    hint(ui, rect, "gpu", vec![
+        ("Видеокарта", g.name.clone()),
+        ("Самая горячая точка", g.hotspot_temp.map(|t| format!("{t:.0}°")).unwrap_or_default()),
+        ("Предел мощности", g.power_limit_w.map(watt).unwrap_or_default()),
+        ("Частота ядра", g.core_clock_mhz.map(|f| format!("{} МГц", thousands(f as u64))).unwrap_or_default()),
+        ("Частота памяти", g.mem_clock_mhz.map(|f| format!("{} МГц", thousands(f as u64))).unwrap_or_default()),
+        ("Вентилятор", g.fan_rpm.map(|r| format!("{} об/мин", thousands(r as u64))).unwrap_or_default()),
+        ("Кодирование видео", g.encoder.map(|e| format!("{e:.0}%")).unwrap_or_default()),
+    ]);
+}
+
+/// Подписанная полоса: название слева, значение справа.
+fn bar(ui: &Ui, l: &Look, rect: Rect, i: usize, name: &str, value: &str, frac: f32, color: Color32) {
+    let y = rect.top() + HEAD + i as f32 * BAR;
+    let cw = char_w(ui, 13.0);
+    let room = ((rect.width() / cw) as usize).saturating_sub(value.chars().count() + 1);
+    if room >= 2 {
+        text(ui, Pos2::new(rect.left(), y), Align2::LEFT_TOP, clip(name, room), 13.0, l.pal.dim);
+    }
+    text(ui, Pos2::new(rect.right(), y), Align2::RIGHT_TOP, value, 13.0, l.pal.text);
+    meter(ui, l, Rect::from_min_size(Pos2::new(rect.left(), y + 21.0), Vec2::new(rect.width(), 9.0)), frac, color);
+}
+
+fn mem_block(ui: &mut Ui, l: &Look, rect: Rect, bars: usize) {
+    let m = &l.snap.memory;
+    let frac = |a: u64, t: u64| if t > 0 { a as f32 / t as f32 } else { 0.0 };
+    let used = frac(m.used, m.total);
+    let color = |f: f32, c: Color32| if f * 100.0 >= l.th.crit_pct { l.pal.bad } else { c };
+    heading(ui, l, rect.min, rect.width(), "Память", &format!("{:.0}%", used * 100.0), color(used, l.pal.text), &[(format!("из {}", ram(m.total)), l.pal.dim)]);
+    let mut rows = vec![("Занято", bytes(m.used as f64), used, color(used, l.heat[0]))];
+    if m.swap_total > 0 {
+        let f = frac(m.swap_used, m.swap_total);
+        rows.push(("Подкачка", part_of(m.swap_used as f64, m.swap_total as f64), f, color(f, l.heat[1])));
+    } else {
+        rows.push(("Свободно", bytes(m.available as f64), frac(m.available, m.total), theme::mix(l.rest, l.pal.dim, 0.6)));
+    }
+    for (i, (name, value, f, c)) in rows.into_iter().take(bars).enumerate() {
+        bar(ui, l, rect, i, name, &value, f, c);
+    }
+}
+
+/// Диски без повторов: один раздел Linux может быть подключён в нескольких местах.
+fn unique_disks(disks: &[DiskInfo]) -> Vec<&DiskInfo> {
+    let mut v: Vec<&DiskInfo> = disks.iter().filter(|d| d.total > 0).collect();
+    v.sort_by_key(|d| (d.removable, d.mount.clone()));
+    let mut seen = std::collections::HashSet::new();
+    v.retain(|d| !d.name.starts_with("/dev/") || seen.insert(d.name.clone()));
+    v
+}
+
+fn disks_block(ui: &mut Ui, l: &Look, rect: Rect, disks: &[&DiskInfo], bars: usize) {
+    let mb = |v: f64| short(v / 1024f64.powi(2));
+    let (r, w) = disks.iter().fold((0.0, 0.0), |a, d| (a.0 + d.read_bps, a.1 + d.write_bps));
+    let dim = l.pal.dim;
+    let mut parts = vec![("МБ/с чтение".to_string(), dim), (format!("{} запись", mb(w)), dim)];
+    parts.extend(disks.iter().filter_map(|d| d.temp).reduce(f32::max).map(|t| (format!("{t:.0}°"), dim)));
+    heading(ui, l, rect.min, rect.width(), "Диски", &mb(r), l.pal.text, &parts);
+    for (i, d) in disks.iter().take(bars).enumerate() {
+        let used = d.total.saturating_sub(d.available);
+        let f = used as f32 / d.total as f32;
+        let name = d.mount.trim_end_matches(['\\', '/']);
+        bar(ui, l, rect, i, if name.is_empty() { &d.mount } else { name }, &part_of(used as f64, d.total as f64), f, if f >= 0.92 { l.pal.bad } else { l.heat[0] });
+    }
+    hint(ui, rect, "disks", disks.iter().map(|d| {
+        let t = d.temp.map(|t| format!(", {t:.0}°")).unwrap_or_default();
+        (d.mount.as_str(), format!("чтение {} МБ/с, запись {} МБ/с, свободно {}{t}", mb(d.read_bps), mb(d.write_bps), bytes(d.available as f64)))
+    }).collect());
+}
+
+fn net_block(ui: &mut Ui, l: &Look, rect: Rect) {
+    let nets = &l.snap.networks;
+    let (rx, tx) = nets.iter().fold((0.0, 0.0), |a, n| (a.0 + n.rx_bps, a.1 + n.tx_bps));
+    let dim = l.pal.dim;
+    let parts = [("Мбит/с приём".to_string(), dim), (format!("{} отдача", short(mbit(tx))), dim)];
+    heading(ui, l, rect.min, rect.width(), "Сеть", &short(mbit(rx)), l.ink(&l.cold, 0.7), &parts);
+    let area = Rect::from_min_max(rect.min + Vec2::new(0.0, HEAD), rect.max);
+    if area.height() >= 20.0 {
+        // Масштаб общий, поэтому приём и отдачу можно сравнивать на глаз
+        let peak = |id: &str| l.hist.get(id).map_or(0.0, |d| d.iter().rev().take(columns(ui, rect.width())).cloned().fold(0.0f32, f32::max));
+        let up_h = (area.height() - 8.0) * 0.7;
+        let dn_h = area.height() - 8.0 - up_h;
+        let per_px = (peak("net.total.rx") / up_h).max(peak("net.total.tx") / dn_h).max(64.0 * 1024.0 / up_h);
+        let up = Rect::from_min_size(area.min, Vec2::new(area.width(), up_h));
+        let dn = Rect::from_min_max(Pos2::new(area.left(), up.bottom() + 8.0), area.max);
+        graph(ui, l, up, l.hist.get("net.total.rx"), per_px * up_h, &l.cold, false);
+        graph(ui, l, dn, l.hist.get("net.total.tx"), per_px * dn_h, &l.warm, true);
+    }
+    let mut busy: Vec<&NetInfo> = nets.iter().filter(|n| n.rx_total + n.tx_total > 0).collect();
+    busy.sort_by(|a, b| (b.rx_bps + b.tx_bps).total_cmp(&(a.rx_bps + a.tx_bps)));
+    hint(ui, rect, "net", busy.into_iter().take(6).map(|n| {
+        let ip = n.ips.iter().find(|ip| ip.contains('.')).map(|ip| format!("{}, ", ip.split('/').next().unwrap_or(ip))).unwrap_or_default();
+        (n.name.as_str(), format!("{ip}принято {}, отдано {}", bytes(n.rx_total as f64), bytes(n.tx_total as f64)))
+    }).collect());
+}
+
+fn proc_block(ui: &mut Ui, c: &mut PanelCtx, l: &Look, rect: Rect) {
+    use procs::SortBy;
+    let (snap, pal) = (l.snap, l.pal);
+    let w = rect.width();
     let f = c.ui.proc_filter.to_lowercase();
     let mut list: Vec<&ProcInfo> = snap
         .processes
@@ -672,104 +778,128 @@ fn proc_box(ui: &mut Ui, rect: Rect, c: &mut PanelCtx) {
         let o = procs::cmp(a, b, by);
         if desc { o.reverse() } else { o }
     });
-    let total_mem = snap.memory.total.max(1) as f32;
-
-    // Колонки: PID, имя, [пользователь], [GPU], память, CPU
-    let w = inner.width();
-    let cw = char_w(ui, 12.0);
-    let show_user = w > 560.0;
-    let show_gpu = w > 470.0 && snap.processes.iter().any(|p| p.gpu.is_some());
-    let pid_w = cw * 7.0;
-    let mem_w = cw * 9.0;
-    let cpu_w = cw * 6.0 + 44.0;
-    let gpu_w = if show_gpu { cw * 6.0 } else { 0.0 };
-    let user_w = if show_user { cw * 12.0 } else { 0.0 };
-    let name_w = (w - pid_w - mem_w - cpu_w - gpu_w - user_w - 8.0).max(60.0);
-    let row_h = 19.0;
-
-    // Шапка с сортировкой
-    let hr = ui.allocate_exact_size(Vec2::new(w, row_h), Sense::hover()).0;
-    let mut x = hr.left();
-    let mut head = |ui: &mut Ui, x: &mut f32, width: f32, label: &str, key: SortBy, right: bool| {
-        let r = Rect::from_min_size(Pos2::new(*x, hr.top()), Vec2::new(width, row_h));
-        *x += width;
-        let resp = ui.interact(r, ui.scope_id().with(("btop_head", label)), Sense::click());
-        let active = c.ui.sort_by == key;
-        let arrow = if active { if c.ui.sort_desc { " ⏷" } else { " ⏶" } } else { "" };
-        let col = if active { pal.accent } else if resp.hovered() { pal.text } else { pal.dim };
-        let (pos, al) = if right { (Pos2::new(r.right() - 4.0, r.center().y), Align2::RIGHT_CENTER) } else { (Pos2::new(r.left() + 2.0, r.center().y), Align2::LEFT_CENTER) };
-        ui.painter().text(pos, al, format!("{label}{arrow}"), FontId::new(12.0, theme::semibold()), col);
-        if resp.clicked() {
-            if active {
-                c.ui.sort_desc ^= true;
-            } else {
-                c.ui.sort_by = key;
-                c.ui.sort_desc = !matches!(key, SortBy::Name | SortBy::Pid | SortBy::User);
-            }
-        }
-    };
-    head(ui, &mut x, pid_w, "PID", SortBy::Pid, true);
-    x += 8.0;
-    head(ui, &mut x, name_w, "Программа", SortBy::Name, false);
-    if show_user {
-        head(ui, &mut x, user_w, "Пользователь", SortBy::User, false);
-    }
-    if show_gpu {
-        head(ui, &mut x, gpu_w, "GPU", SortBy::Gpu, true);
-    }
-    head(ui, &mut x, mem_w, "Память", SortBy::Mem, true);
-    head(ui, &mut x, cpu_w, "CPU", SortBy::Cpu, true);
-    ui.painter().line_segment([Pos2::new(hr.left(), hr.bottom()), Pos2::new(hr.right(), hr.bottom())], Stroke::new(1.0, pal.border));
-
     let mut open_details = None;
     let mut kill = None;
+
+    // Заголовок: сколько процессов, действия с выбранным, поиск
+    let find_w = if w >= 520.0 { 190.0 } else { 120.0 };
+    let selected = c.ui.selected_pid.and_then(|pid| snap.processes.iter().find(|p| p.pid == pid));
+    let count = if f.is_empty() { format!("{} {}", list.len(), plural(list.len() as u64, "процесс", "процесса", "процессов")) } else { format!("найдено {}", list.len()) };
+    let rest = if selected.is_none() { vec![(count, pal.dim)] } else { Vec::new() };
+    heading(ui, l, rect.min, w - find_w - 12.0, "Процессы", "", pal.text, &rest);
+    let bar = Rect::from_min_size(rect.min - Vec2::new(0.0, 1.0), Vec2::new(w, 32.0));
+    ui.scope_builder(egui::UiBuilder::new().max_rect(bar).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
+        ui.add(egui::TextEdit::singleline(&mut c.ui.proc_filter).hint_text(RichText::new("Найти").font(mono(13.0))).margin(egui::Margin::symmetric(10, 7)).desired_width(find_w - 20.0).font(mono(13.0)));
+        if let Some(p) = selected {
+            let small = |s: &str| RichText::new(s).font(mono(12.5));
+            if ui.button(small("Завершить")).on_hover_text(format!("Завершить {}", p.name)).clicked() {
+                kill = Some(p.pid);
+            }
+            if w >= 420.0 && ui.button(small("Подробно")).on_hover_text(format!("Подробности о {}", p.name)).clicked() {
+                open_details = Some(p.pid);
+            }
+        }
+    });
+
+    // Колонки
+    let show_gpu = w >= 430.0 && snap.processes.iter().any(|p| p.gpu.is_some());
+    let show_disk = w >= 540.0;
+    let cw = char_w(ui, 13.5);
+    let cpu_w = if w >= 420.0 { w * 0.25 } else { cw * 7.0 };
+    let mem_w = cw * 12.5;
+    let gpu_w = if show_gpu { cw * 7.0 } else { 0.0 };
+    let disk_w = if show_disk { cw * 12.5 } else { 0.0 };
+    let name_w = (w - 20.0 - cpu_w - mem_w - gpu_w - disk_w).max(60.0);
+    let row_h = 30.0;
+    let hr = Rect::from_min_size(rect.min + Vec2::new(0.0, 40.0), Vec2::new(w, 28.0));
+    let mut x = hr.left() + 10.0;
+    for (label, key, width, right, on) in [
+        ("Процесс", SortBy::Name, name_w, false, true),
+        ("ЦП, %", SortBy::Cpu, cpu_w, false, true),
+        ("Память, МБ", SortBy::Mem, mem_w, true, true),
+        ("ГП, %", SortBy::Gpu, gpu_w, true, show_gpu),
+        ("Диск, МБ/с", SortBy::Disk, disk_w, true, show_disk),
+    ] {
+        if !on {
+            continue;
+        }
+        let r = Rect::from_min_size(Pos2::new(x, hr.top()), Vec2::new(width, hr.height()));
+        x += width;
+        let resp = ui.interact(r, ui.scope_id().with(("dense_head", label)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        let active = by == key;
+        let label = if active { format!("{label} {}", if desc { "↓" } else { "↑" }) } else { label.to_string() };
+        let (pos, al) = if right { (r.right_center(), Align2::RIGHT_CENTER) } else { (r.left_center(), Align2::LEFT_CENTER) };
+        text(ui, pos, al, label, 13.0, if active || resp.hovered() { pal.text } else { pal.dim });
+        if resp.clicked() {
+            c.ui.sort_desc = if active { !desc } else { key != SortBy::Name };
+            c.ui.sort_by = key;
+        }
+    }
+    let line = |ui: &Ui, y: f32, color: Color32| ui.painter().line_segment([Pos2::new(rect.left(), y), Pos2::new(rect.right(), y)], Stroke::new(1.0, color));
+    line(ui, hr.bottom(), pal.border);
+
+    let body = Rect::from_min_max(Pos2::new(rect.left(), hr.bottom() + 1.0), rect.max);
+    if body.height() < row_h {
+        return;
+    }
+    let hot = by == SortBy::Cpu && desc && f.is_empty();
+    let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(body).layout(egui::Layout::top_down(egui::Align::Min)));
+    ui.spacing_mut().item_spacing.y = 0.0;
     egui::ScrollArea::vertical().auto_shrink([false, false]).show_rows(ui, row_h, list.len(), |ui, range| {
-        for p in &list[range] {
+        for i in range {
+            let p = list[i];
             let (r, resp) = ui.allocate_exact_size(Vec2::new(w, row_h), Sense::click());
-            let selected = c.ui.selected_pid == Some(p.pid);
-            let painter = ui.painter();
-            if selected {
-                painter.rect_filled(r, 4.0, pal.accent.gamma_multiply(0.28));
-            } else if resp.hovered() {
-                painter.rect_filled(r, 4.0, pal.card2.gamma_multiply(0.8));
-            }
+            let first = hot && i == 0;
+            let fill = if c.ui.selected_pid == Some(p.pid) {
+                pal.accent.gamma_multiply(0.3)
+            } else if resp.hovered() || first {
+                pal.card2
+            } else {
+                Color32::TRANSPARENT
+            };
+            ui.painter().rect_filled(r, 0.0, fill);
+            ui.painter().line_segment([r.left_bottom(), r.right_bottom()], Stroke::new(1.0, pal.border.gamma_multiply(0.55)));
             let cy = r.center().y;
-            let mut x = r.left();
-            let tc = if selected { pal.text } else { theme::mix(pal.text, pal.dim, 0.15) };
-            painter.text(Pos2::new(x + pid_w - 4.0, cy), Align2::RIGHT_CENTER, p.pid.to_string(), mono(12.0), pal.dim);
-            x += pid_w + 8.0;
-            painter.text(Pos2::new(x + 2.0, cy), Align2::LEFT_CENTER, clip(&p.name, (name_w / cw) as usize - 1), mono(12.0), tc);
+            let mut x = r.left() + 10.0;
+            let name = clip(&p.name, ((name_w - 10.0) / cw) as usize);
+            ui.painter().text(Pos2::new(x, cy), Align2::LEFT_CENTER, name, if first { bold(13.5) } else { mono(13.5) }, pal.text);
             x += name_w;
-            if show_user {
-                let u = p.user.rsplit('\\').next().unwrap_or(&p.user);
-                painter.text(Pos2::new(x + 2.0, cy), Align2::LEFT_CENTER, clip(u, 11), mono(11.5), pal.dim);
-                x += user_w;
+            let number_w = cw * 5.0;
+            let mw = cpu_w - number_w - 20.0;
+            if mw >= 30.0 {
+                meter(ui, l, Rect::from_min_size(Pos2::new(x, cy - 4.0), Vec2::new(mw, 8.0)), p.cpu / 25.0, if first { l.heat[2] } else { l.heat[0] });
+                text(ui, Pos2::new(x + mw + 10.0, cy), Align2::LEFT_CENTER, num(p.cpu as f64, 1), 13.5, pal.text);
+            } else {
+                text(ui, Pos2::new(x, cy), Align2::LEFT_CENTER, num(p.cpu as f64, 1), 13.5, pal.text);
             }
+            x += cpu_w + mem_w;
+            text(ui, Pos2::new(x, cy), Align2::RIGHT_CENTER, thousands((p.mem as f64 / 1024f64.powi(2)).round() as u64), 13.5, pal.text);
+            // Нули приглушены, чтобы в глаза бросалось то, что работает
+            let faint = |zero: bool| if zero { theme::mix(pal.dim, pal.bg, 0.25) } else { pal.text };
             if show_gpu {
-                let g = p.gpu.filter(|g| *g >= 0.05).map(|g| format!("{g:.0}%")).unwrap_or_default();
-                painter.text(Pos2::new(x + gpu_w - 4.0, cy), Align2::RIGHT_CENTER, g, mono(12.0), widgets::C_GPU());
                 x += gpu_w;
+                let g = p.gpu.unwrap_or(0.0).round();
+                text(ui, Pos2::new(x, cy), Align2::RIGHT_CENTER, format!("{g:.0}"), 13.5, faint(g < 1.0));
             }
-            let mf = p.mem as f32 / total_mem;
-            painter.text(Pos2::new(x + mem_w - 4.0, cy), Align2::RIGHT_CENTER, fmt_bytes(p.mem as f64), mono(12.0), theme::mix(tc, widgets::C_MEM(), (mf * 8.0).min(1.0)));
-            x += mem_w;
-            let mr = Rect::from_min_size(Pos2::new(x + 4.0, cy - 3.0), Vec2::new(36.0, 6.0));
-            meter(ui, mr, p.cpu / 100.0 * 4.0, &heat_grad);
-            ui.painter().text(Pos2::new(x + cpu_w - 4.0, cy), Align2::RIGHT_CENTER, format!("{:.1}", p.cpu), mono(12.0), if p.cpu >= 1.0 { widgets::heat((p.cpu / 50.0).min(1.0)) } else { tc });
+            if show_disk {
+                x += disk_w;
+                let d = short((p.disk_read_bps + p.disk_write_bps) / 1024f64.powi(2));
+                text(ui, Pos2::new(x, cy), Align2::RIGHT_CENTER, &d, 13.5, faint(d == "0"));
+            }
             if resp.clicked() {
-                c.ui.selected_pid = Some(p.pid);
+                c.ui.selected_pid = if c.ui.selected_pid == Some(p.pid) { None } else { Some(p.pid) };
             }
             if resp.double_clicked() {
                 open_details = Some(p.pid);
             }
-            let resp = resp.on_hover_text_at_pointer(if p.exe.is_empty() { p.name.clone() } else { p.exe.clone() });
+            let resp = resp.on_hover_text_at_pointer(format!("{}\nPID {}{}", if p.exe.is_empty() { &p.name } else { &p.exe }, p.pid, if p.user.is_empty() { String::new() } else { format!(", {}", p.user) }));
             resp.context_menu(|ui| {
-                ui.label(RichText::new(format!("{} · PID {}", p.name, p.pid)).strong());
-                if ui.button("ℹ Подробности").clicked() {
+                ui.label(RichText::new(format!("{}, PID {}", p.name, p.pid)).strong());
+                if ui.button("Подробности").clicked() {
                     open_details = Some(p.pid);
                     ui.close();
                 }
-                if ui.button("⛔ Снять задачу").clicked() {
+                if ui.button("Завершить").clicked() {
                     kill = Some(p.pid);
                     ui.close();
                 }
@@ -782,28 +912,93 @@ fn proc_box(ui: &mut Ui, rect: Rect, c: &mut PanelCtx) {
     }
     if let Some(pid) = kill {
         let _ = c.cmd.send(Command::Kill(pid));
+        c.ui.selected_pid = None;
     }
 }
 
-fn max2(a: Option<&VecDeque<f32>>, b: Option<&VecDeque<f32>>) -> f32 {
-    let m = |d: Option<&VecDeque<f32>>| d.map(|d| d.iter().cloned().fold(0.0f32, f32::max)).unwrap_or(0.0);
-    (m(a).max(m(b)) * 1.1).max(1024.0 * 64.0)
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-/// Короткая скорость: «1.2M», «340K».
-fn short_rate(v: f64) -> String {
-    let (n, u) = if v >= 1024.0 * 1024.0 * 1024.0 {
-        (v / 1024f64.powi(3), "G")
-    } else if v >= 1024.0 * 1024.0 {
-        (v / 1024f64.powi(2), "M")
-    } else if v >= 1024.0 {
-        (v / 1024.0, "K")
-    } else {
-        (v, "B")
-    };
-    if n >= 100.0 || u == "B" {
-        format!("{n:.0}{u}")
-    } else {
-        format!("{n:.1}{u}")
+    #[test]
+    fn numbers() {
+        assert_eq!(short(6.14), "6,1");
+        assert_eq!(short(8.0), "8");
+        assert_eq!(short(412.4), "412");
+        assert_eq!(short(0.04), "0");
+        assert_eq!(thousands(6240), "6\u{a0}240");
+        assert_eq!(thousands(999), "999");
+        assert_eq!(thousands(1234567), "1\u{a0}234\u{a0}567");
+        let gb = 1024f64.powi(3);
+        assert_eq!(bytes(6.1 * gb), "6,1\u{a0}ГБ");
+        assert_eq!(bytes(0.0), "0\u{a0}Б");
+        assert_eq!(bytes(1000.0 * gb), "1\u{a0}ТБ");
+        assert_eq!(part_of(412.0 * gb, 953.0 * gb), "412 из 953\u{a0}ГБ");
+        assert_eq!(part_of(1803.0 * gb, 1863.0 * gb), "1,76 из 1,82\u{a0}ТБ");
+        assert_eq!(part_of(0.0, 8.0 * gb), "0 из 8\u{a0}ГБ");
+    }
+
+    #[test]
+    fn words() {
+        assert_eq!(ago(120.0), "2 минуты назад");
+        assert_eq!(ago(61.0), "61 секунду назад");
+        assert_eq!(ago(660.0), "11 минут назад");
+        assert_eq!(uptime(22320), "6 ч 12 мин");
+        assert_eq!(uptime(180000), "2 д 2 ч");
+        assert_eq!(plural(21, "процесс", "процесса", "процессов"), "процесс");
+    }
+
+    #[test]
+    fn names() {
+        assert_eq!(cpu_name("Intel(R) Core(TM) Ultra 9 275HX"), "Core Ultra 9 275HX");
+        assert_eq!(cpu_name("13th Gen Intel(R) Core(TM) i7-13700H"), "Core i7-13700H");
+        assert_eq!(cpu_name("Intel(R) Core(TM) i5-9400F CPU @ 2.90GHz"), "Core i5-9400F");
+        assert_eq!(cpu_name("AMD Ryzen 7 7800X3D 8-Core Processor"), "Ryzen 7 7800X3D");
+        assert_eq!(cpu_name("AMD Ryzen 7 5700U with Radeon Graphics"), "Ryzen 7 5700U");
+        assert_eq!(gpu_name("NVIDIA GeForce RTX 5070 Laptop GPU"), "RTX 5070");
+        assert_eq!(gpu_name("AMD Radeon RX 7800 XT"), "RX 7800 XT");
+        assert_eq!(gpu_name("Intel(R) Arc(TM) Graphics"), "Intel Arc Graphics");
+        assert_eq!(gpu_name("NVIDIA Corporation"), "");
+        assert_eq!(gpu_name("Arrow Lake-S [Intel Graphics]"), "Intel Graphics");
+        assert_eq!(gpu_name("GB205M [GeForce RTX 5070 Max-Q / Mobile]"), "RTX 5070");
+    }
+
+    #[test]
+    fn cores() {
+        let l: Vec<String> = core_labels(4, &[false, true, false, true]).into_iter().map(|(i, s)| format!("{i}{s}")).collect();
+        assert_eq!(l, ["0P1", "2P2", "1E1", "3E2"]);
+        assert_eq!(core_labels(2, &[])[1], (1, "C2".to_string()));
+    }
+
+    #[test]
+    fn separate_gpu_wins() {
+        let g = |name: &str, mem: u64| GpuInfo { name: name.into(), mem_total: Some(mem), ..Default::default() };
+        assert_eq!(main_gpu(&[g("Intel Graphics", 23), g("GeForce RTX 5070", 8)]), Some(1));
+        assert_eq!(main_gpu(&[g("AMD Radeon RX 7800 XT", 16), g("AMD Radeon Graphics", 1)]), Some(0));
+        assert_eq!(main_gpu(&[]), None);
+    }
+
+    #[test]
+    fn fitting() {
+        let f = fit(500.0, 26.0, 2, 4, 0.0);
+        assert!(f.bars == 4 && f.graph_h > 44.0);
+        let f = fit(200.0, 18.0, 2, 4, 0.0);
+        assert!(f.bars == 0 && f.graph_h >= 20.0);
+        let f = fit(90.0, 18.0, 2, 4, 0.0);
+        assert!(f.bars == 0 && f.graph_h == 0.0);
+        assert_eq!(fit(300.0, 18.0, 0, 6, 0.0).bars, 6);
+        for h in 60..900 {
+            let f = fit(h as f32, 18.0, 2, 3, 28.0);
+            let mem = if f.bars > 0 { HEAD + f.bars as f32 * BAR - 14.0 } else { 22.0 };
+            assert!(f.graph_h == 0.0 || 2.0 * (HEAD + f.graph_h) + mem + 28.0 + 36.0 <= h as f32 + 0.5);
+        }
+    }
+
+    #[test]
+    fn gradient() {
+        let s = [Color32::BLACK, Color32::RED, Color32::GREEN, Color32::WHITE];
+        assert_eq!(ramp(&s, 0.0), s[0]);
+        assert_eq!(ramp(&s, 1.0), s[3]);
+        assert_eq!(ramp(&s, 9.0), s[3]);
     }
 }

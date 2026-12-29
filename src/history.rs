@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, VecDeque};
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct History {
     pub cap: usize,
     series: HashMap<String, VecDeque<f32>>,

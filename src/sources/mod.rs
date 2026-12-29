@@ -4,6 +4,7 @@
 use crate::collector::Command;
 use crate::model::Snapshot;
 
+pub mod cores;
 pub mod sys;
 #[cfg(windows)]
 pub mod win;
@@ -35,7 +36,8 @@ pub fn post_process(snap: &mut Snapshot) {
         };
         let is_cpu = |s: &crate::model::Sensor| {
             let h = s.hardware.to_lowercase();
-            h.contains("cpu") || h.contains("ryzen") || h.contains("intel core") || h.contains("processor")
+            // На Linux датчик процессора называется по драйверу
+            s.name.starts_with("coretemp") || s.name.starts_with("k10temp") || h.contains("cpu") || h.contains("ryzen") || h.contains("intel core") || h.contains("processor")
         };
         let n = |s: &crate::model::Sensor| s.name.to_lowercase();
         snap.cpu.package_temp = pick(&|s| is_cpu(s) && (n(s).contains("package") || n(s).contains("tctl") || n(s).contains("tdie")))

@@ -42,6 +42,8 @@ pub struct UiState {
     pub settings_tab: usize,
     pub confirm_reset: bool,
     pub message: Option<(String, f64)>,
+    /// Пауза плотного вида: показания на момент остановки, сбор идёт дальше
+    pub frozen: Option<Box<(crate::model::Snapshot, crate::history::History)>>,
     pub launch: launch::LaunchUi,
     pub app_filter: String,
     pub app_running_only: bool,
@@ -81,6 +83,7 @@ impl Default for UiState {
             settings_tab: 0,
             confirm_reset: false,
             message: None,
+            frozen: None,
             launch: Default::default(),
             app_filter: String::new(),
             app_running_only: false,
@@ -350,7 +353,7 @@ impl App {
 
 fn history_len(s: &Settings) -> usize {
     let n = ((s.history_secs * 1000) / s.refresh_ms.max(100)).clamp(10, 5000) as usize;
-    // Графикам btop на всю ширину окна нужно несколько сотен точек
+    // Графикам плотного вида нужно несколько сотен точек
     if s.ui_mode == UiMode::Btop { n.max(600) } else { n }
 }
 
@@ -422,7 +425,7 @@ impl eframe::App for App {
             self.settings.theme = theme::Theme::Photo;
             self.photo.retry();
         }
-        // Ctrl+B — переключить обычный вид и вид btop
+        // Ctrl+B — переключить обычный и плотный вид
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::B)) {
             self.settings.ui_mode = match self.settings.ui_mode {
                 UiMode::Classic => UiMode::Btop,
@@ -483,12 +486,9 @@ impl eframe::App for App {
 
         if btop {
             egui::CentralPanel::no_frame().show(ui, |ui| {
-                egui::Frame::NONE.inner_margin(egui::Margin { left: 12, right: 12, top: 8, bottom: 10 }).show(ui, |ui| {
-                    ui.set_min_size(ui.available_size());
-                    let mut pc = PanelCtx { sh: &sh, st: &mut self.settings, ui: &mut self.ui, cmd: &self.collector.tx, th };
-                    btop::show(ui, &mut pc);
-                    procs::details_window(&ctx, &mut pc);
-                });
+                let mut pc = PanelCtx { sh: &sh, st: &mut self.settings, ui: &mut self.ui, cmd: &self.collector.tx, th };
+                btop::show(ui, &mut pc);
+                procs::details_window(&ctx, &mut pc);
             });
         } else {
         // Боковая навигация
@@ -585,7 +585,7 @@ impl eframe::App for App {
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.toggle_value(&mut self.settings.always_on_top, "📌").on_hover_text("Окно поверх всех");
-                    if ui.button(if narrow { "📊" } else { "📊 Вид btop" }).on_hover_text("Всё на одном экране: графики CPU, ядер, памяти, дисков, сети, GPU и процессы (Ctrl+B)").clicked() {
+                    if ui.button(if narrow { "📊" } else { "📊 Плотный вид" }).on_hover_text("Всё на одном экране: графики CPU, ядер, памяти, дисков, сети, GPU и процессы (Ctrl+B)").clicked() {
                         self.settings.ui_mode = UiMode::Btop;
                     }
                     egui::containers::menu::MenuButton::new(if narrow { "🎨" } else { "🎨 Тема" })
@@ -842,7 +842,7 @@ fn settings_ui(ui: &mut egui::Ui, s: &mut Settings, shell_errors: &[String], lau
                             }
                         });
                         widgets::settings_section(ui, "В окне SysMon", |ui| {
-                            widgets::setting_row(ui, "Ctrl+B", "Переключить обычный вид и вид btop", |ui| {
+                            widgets::setting_row(ui, "Ctrl+B", "Переключить обычный и плотный вид", |ui| {
                                 ui.label(RichText::new("вид окна").color(pal.dim));
                             });
                         });
@@ -899,32 +899,31 @@ fn mode_card(ui: &mut egui::Ui, pal: &theme::Pal, w: f32, mode: UiMode, current:
             }
         }
         UiMode::Btop => {
-            let g = s.shrink(6.0);
-            let top = egui::Rect::from_min_size(g.min, Vec2::new(g.width(), g.height() * 0.38));
-            let boxes = [
-                (top, widgets::C_CPU()),
-                (egui::Rect::from_min_size(egui::pos2(g.left(), top.bottom() + 4.0), Vec2::new(g.width() * 0.24, g.height() * 0.32 - 4.0)), widgets::C_MEM()),
-                (egui::Rect::from_min_size(egui::pos2(g.left() + g.width() * 0.26, top.bottom() + 4.0), Vec2::new(g.width() * 0.24, g.height() * 0.32 - 4.0)), widgets::C_DISK()),
-                (egui::Rect::from_min_max(egui::pos2(g.left(), g.top() + g.height() * 0.72), egui::pos2(g.left() + g.width() * 0.5, g.bottom())), widgets::C_NET()),
-                (egui::Rect::from_min_max(egui::pos2(g.left() + g.width() * 0.52, top.bottom() + 4.0), g.max), pal.accent),
-            ];
-            for (i, (r, col)) in boxes.into_iter().enumerate() {
-                p.rect_stroke(r, 3.0, egui::Stroke::new(1.0, col), egui::StrokeKind::Inside);
-                if i == 0 {
-                    // Столбики загрузки
-                    let n = ((r.width() - 8.0) / 3.0) as usize;
-                    for k in 0..n {
-                        let v = (((k as f32) * 0.37).sin() * 0.5 + 0.5) * ((k as f32 * 0.11).cos() * 0.3 + 0.6);
-                        let x = r.left() + 4.0 + k as f32 * 3.0;
-                        let hgt = v * (r.height() - 8.0);
-                        p.rect_filled(egui::Rect::from_min_max(egui::pos2(x, r.bottom() - 4.0 - hgt), egui::pos2(x + 2.0, r.bottom() - 4.0)), 0.0, widgets::heat(v));
-                    }
-                } else if i == 4 {
-                    for k in 0..6 {
-                        let y = r.top() + 6.0 + k as f32 * 7.0;
-                        p.rect_filled(egui::Rect::from_min_size(egui::pos2(r.left() + 5.0, y), Vec2::new(r.width() - 10.0, 3.0)), 1.0, faint);
+            let g = s.shrink(9.0);
+            // Точечные графики слева, ядра и список процессов справа
+            let dots = |x0: f32, y1: f32, n: usize, h: f32, seed: f32| {
+                for k in 0..n {
+                    let v = ((k as f32 * 0.37 + seed).sin() * 0.5 + 0.5) * ((k as f32 * 0.11 + seed).cos() * 0.3 + 0.6);
+                    let rows = (h / 4.0) as usize;
+                    for j in 0..((v * rows as f32).round() as usize).max(1) {
+                        let c = btop::ramp(&btop::stops(), j as f32 / rows as f32);
+                        p.rect_filled(egui::Rect::from_min_size(egui::pos2(x0 + k as f32 * 4.0, y1 - j as f32 * 4.0 - 3.0), Vec2::splat(3.0)), 0.0, c);
                     }
                 }
+            };
+            let lw = g.width() * 0.52;
+            let n = (lw / 4.0) as usize;
+            dots(g.left(), g.top() + 40.0, n, 40.0, 0.0);
+            dots(g.left(), g.top() + 60.0, n, 14.0, 2.0);
+            dots(g.left(), g.bottom(), n, 14.0, 4.0);
+            let rx = g.left() + lw + 10.0;
+            let rw = g.right() - rx;
+            for k in 0..6 {
+                dots(rx + (k % 2) as f32 * (rw / 2.0 + 2.0), g.top() + 12.0 + (k / 2) as f32 * 14.0, (rw / 8.0) as usize - 1, 10.0, k as f32);
+            }
+            for k in 0..5 {
+                let r = egui::Rect::from_min_size(egui::pos2(rx, g.top() + 50.0 + k as f32 * 7.0), Vec2::new(rw * (1.0 - k as f32 * 0.12), 3.0));
+                p.rect_filled(r, 1.0, if k == 0 { btop::stops()[2] } else { faint });
             }
         }
     }
@@ -947,14 +946,14 @@ fn settings_view_tab(ui: &mut egui::Ui, s: &mut Settings) {
             if mode_card(ui, &pal, w, UiMode::Classic, s.ui_mode, "Обычный", "Меню слева, разделы и карточки, как в диспетчере задач").clicked() {
                 s.ui_mode = UiMode::Classic;
             }
-            if mode_card(ui, &pal, w, UiMode::Btop, s.ui_mode, "btop", "Всё на одном экране: графики CPU и ядер, памяти, дисков, сети, GPU и процессы").clicked() {
+            if mode_card(ui, &pal, w, UiMode::Btop, s.ui_mode, "Плотный", "Всё на одном экране: графики CPU и ядер, памяти, дисков, сети, GPU и процессы").clicked() {
                 s.ui_mode = UiMode::Btop;
             }
         });
         ui.add_space(4.0);
         ui.label(RichText::new("Быстро переключить — Ctrl+B или кнопкой вверху окна").size(11.5).color(pal.dim));
     });
-    widgets::settings_section(ui, "Блоки в виде btop", |ui| {
+    widgets::settings_section(ui, "Блоки в плотном виде", |ui| {
         let b = &mut s.btop;
         for (v, t, h) in [
             (&mut b.cpu, "CPU и ядра", "Общая загрузка, температура, график каждого ядра"),

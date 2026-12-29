@@ -160,9 +160,12 @@ pub struct Settings {
     pub photo: PhotoSettings,
     /// Подсказка «SysMon работает в трее» уже показана
     pub tray_hint_shown: bool,
-    /// Вид главного окна: обычный или в стиле btop
+    /// Вид главного окна: обычный или плотный
     pub ui_mode: UiMode,
     pub btop: BtopSettings,
+    /// Какое оформление уже показано; в старых файлах поля нет, поэтому 0
+    #[serde(default)]
+    pub look: u8,
 }
 
 /// Вид главного окна
@@ -171,11 +174,11 @@ pub enum UiMode {
     /// Меню слева, разделы, карточки
     #[default]
     Classic,
-    /// Всё на одном экране, как в btop: графики CPU, памяти, сети, дисков, GPU и процессы
+    /// Плотный: всё на одном экране — графики CPU, памяти, сети, дисков, GPU и процессы
     Btop,
 }
 
-/// Какие блоки показывать в режиме btop
+/// Какие блоки показывать в плотном виде
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct BtopSettings {
@@ -339,7 +342,7 @@ impl Default for Settings {
             panels: PanelKind::ALL.iter().map(|p| (*p, true)).collect(),
             dashboard: vec![PanelKind::Cpu, PanelKind::Memory, PanelKind::Gpu, PanelKind::Disks, PanelKind::Network, PanelKind::Sensors],
             selected: PanelKind::Dashboard,
-            theme: Default::default(),
+            theme: crate::ui::theme::Theme::Dusk,
             accent: None,
             ui_scale: 1.0,
             overlay: OverlaySettings::default(),
@@ -358,8 +361,9 @@ impl Default for Settings {
             hotkeys: Default::default(),
             photo: Default::default(),
             tray_hint_shown: false,
-            ui_mode: Default::default(),
+            ui_mode: UiMode::Btop,
             btop: Default::default(),
+            look: 1,
         }
     }
 }
@@ -367,6 +371,14 @@ impl Default for Settings {
 impl Settings {
     /// Добавляет недостающие разделы после обновления приложения.
     pub fn normalize(&mut self) {
+        // Новый вид показываем один раз после обновления, выбранную тему не трогаем
+        if self.look < 1 {
+            self.look = 1;
+            self.ui_mode = UiMode::Btop;
+            if self.theme == crate::ui::theme::Theme::Dark && self.accent.is_none() {
+                self.theme = crate::ui::theme::Theme::Dusk;
+            }
+        }
         for p in PanelKind::ALL {
             if !self.panels.iter().any(|(k, _)| *k == p) {
                 self.panels.push((p, true));
@@ -392,4 +404,28 @@ fn default_overlay_profiles() -> Vec<OverlayProfile> {
         OverlayProfile { name: "Температуры".into(), cfg: OverlaySettings { metrics: vec!["cpu.temp".into(), "gpu0.temp".into(), "gpu0.hotspot".into()], style: OverlayStyle::Graphs, ..base.clone() } },
         OverlayProfile { name: "Сеть и диски".into(), cfg: OverlaySettings { metrics: vec!["net.total.rx".into(), "net.total.tx".into(), "disk.total.read".into(), "disk.total.write".into()], style: OverlayStyle::Graphs, corner: Corner::BottomRight, ..base } },
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::theme::Theme;
+
+    #[test]
+    fn new_look_is_shown_once() {
+        let mut s = Settings { look: 0, ui_mode: UiMode::Classic, theme: Theme::Dark, ..Default::default() };
+        s.normalize();
+        assert!(s.ui_mode == UiMode::Btop && s.theme == Theme::Dusk);
+        s.ui_mode = UiMode::Classic;
+        s.theme = Theme::Dark;
+        s.normalize();
+        assert!(s.ui_mode == UiMode::Classic && s.theme == Theme::Dark);
+    }
+
+    #[test]
+    fn chosen_theme_is_kept() {
+        let mut s = Settings { look: 0, theme: Theme::Nord, ..Default::default() };
+        s.normalize();
+        assert_eq!(s.theme, Theme::Nord);
+    }
 }

@@ -69,6 +69,8 @@ pub struct SystemInfo {
     pub load_avg: Option<[f64; 3]>,
     pub board: String,
     pub product: String,
+    /// Энергоэффективные ядра по номеру логического процессора; пусто, если все ядра одинаковые
+    pub e_cores: Vec<bool>,
 }
 
 #[derive(Clone, Debug, Default)]

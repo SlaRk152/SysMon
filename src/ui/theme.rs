@@ -46,6 +46,8 @@ pub enum Theme {
     Cyberpunk,
     Sakura,
     Ocean,
+    /// Тёплая тёмная: графики от фиолетового к персиковому
+    Dusk,
 }
 
 /// Палитра темы
@@ -98,7 +100,8 @@ const fn lt(base: [u32; 5], ink: [u32; 3], status: [u32; 3], series: [u32; 7]) -
 
 impl Theme {
     /// Порядок в галерее: сначала тёмные, потом светлые, в конце фото.
-    pub const ALL: [Theme; 28] = [
+    pub const ALL: [Theme; 29] = [
+        Theme::Dusk,
         Theme::Dark,
         Theme::Midnight,
         Theme::CatppuccinMocha,
@@ -159,6 +162,7 @@ impl Theme {
             Theme::Cyberpunk => "Киберпанк",
             Theme::Sakura => "Сакура",
             Theme::Ocean => "Океан",
+            Theme::Dusk => "Сумерки",
         }
     }
 
@@ -325,6 +329,12 @@ impl Theme {
                 [0xe0f0f7, 0x89a6b6, 0x3fd0c9],
                 [0x4fe0a8, 0xffcf6e, 0xff7a8a],
                 [0x4fc3f7, 0x9d8cff, 0x4fe0a8, 0xffcf6e, 0x3fd0c9, 0xff8fa3, 0xff9b6b],
+            ),
+            Theme::Dusk => dk(
+                [0x1a151f, 0x17121b, 0x211a28, 0x2a2133, 0x3a3143],
+                [0xe9e2ef, 0xa99fb4, 0x8f7bff],
+                [0x7fd6a4, 0xffc27a, 0xff6b6b],
+                [0x8f7bff, 0xd06be0, 0xff7a5c, 0xffd0a1, 0x8fb8ff, 0xff9a7d, 0xff8a6e],
             ),
         }
     }
@@ -516,6 +526,11 @@ pub fn semibold() -> egui::FontFamily {
     egui::FontFamily::Name("semibold".into())
 }
 
+/// Жирный моноширинный (плотный вид).
+pub fn mono_bold() -> egui::FontFamily {
+    egui::FontFamily::Name("mono_bold".into())
+}
+
 /// Подключает системные шрифты: Segoe UI на Windows, Inter на Linux (если есть).
 /// Встроенные шрифты egui остаются запасными (кириллица, эмодзи, иконки).
 pub fn install_fonts(ctx: &egui::Context) {
@@ -552,13 +567,11 @@ pub fn install_fonts(ctx: &egui::Context) {
     }
     semi_family.extend(base);
     fonts.families.insert(semibold(), semi_family);
-    // Моноширинный: Cascadia/Consolas на Windows
-    for mono in ["C:\\Windows\\Fonts\\CascadiaMono.ttf", "C:\\Windows\\Fonts\\consola.ttf"] {
-        if let Ok(b) = std::fs::read(mono) {
-            fonts.font_data.insert("ui_mono".into(), Arc::new(FontData::from_owned(b)));
-            fonts.families.entry(FontFamily::Monospace).or_default().insert(0, "ui_mono".into());
-            break;
-        }
-    }
+    // Моноширинный: JetBrains Mono внутри программы (только латиница и кириллица)
+    fonts.font_data.insert("ui_mono".into(), Arc::new(FontData::from_static(include_bytes!("../../res/fonts/JetBrainsMono-Regular.ttf"))));
+    fonts.font_data.insert("ui_mono_bold".into(), Arc::new(FontData::from_static(include_bytes!("../../res/fonts/JetBrainsMono-Bold.ttf"))));
+    let rest = fonts.families.get(&FontFamily::Monospace).cloned().unwrap_or_default();
+    fonts.families.entry(FontFamily::Monospace).or_default().insert(0, "ui_mono".into());
+    fonts.families.insert(mono_bold(), std::iter::once("ui_mono_bold".to_string()).chain(rest).collect());
     ctx.set_fonts(fonts);
 }
