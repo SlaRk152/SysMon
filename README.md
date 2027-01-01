@@ -1,139 +1,73 @@
 # SysMon
 
-Системный монитор для Windows на Rust (egui). Процессы как в диспетчере задач, всё важное на одном экране,
-все доступные датчики, настраиваемые разделы и оверлей поверх игр.
+A system monitor for Windows, written in Rust with egui. It has a view that looks and works like btop, a classic
+view with sections, every sensor it can reach, and an overlay for games.
 
-Это тестовая версия. Если что-то падает или показывает не то, напишите в
-[Issues](https://github.com/SlaRk152/SysMon/issues): какая Windows, процессор, видеокарта и что случилось.
+![The btop view with sample data](docs/btop.png)
 
-## Как попробовать
-1. Откройте [Releases](https://github.com/SlaRk152/SysMon/releases) и скачайте `sysmon.exe` из последней версии.
-   Установка не нужна, это один файл.
-2. Windows может показать «Windows защитила ваш компьютер» (SmartScreen): программа не подписана.
-   Нажмите «Подробнее», затем «Выполнить в любом случае».
-3. Запускайте от администратора (правый клик по `sysmon.exe`, «Запуск от имени администратора»).
-   Без этого программа работает, но не видит часть датчиков и сетевой трафик по процессам.
-4. На ноутбуках Acer Predator и Nitro температура CPU и вентиляторы видны сразу. На остальных
-   компьютерах, и для температуры каждого ядра, поставьте бесплатный драйвер
-   [PawnIO](https://pawnio.eu) (его же используют LibreHardwareMonitor и FanControl).
-   Можно вместо него держать запущенным LibreHardwareMonitor или HWiNFO (с включённой shared memory):
-   SysMon берёт датчики и оттуда.
+The program's interface is in Russian. The btop view uses the same English labels as btop itself.
 
-Экспорт в CSV и записи показателей сохраняются в папку `Документы\SysMon`.
+This is an early version. If something crashes or shows a wrong number, please open an
+[issue](https://github.com/SlaRk152/SysMon/issues) and say which Windows, CPU and GPU you have and what happened.
 
-## Сборка
-    cargo build --release            # на Windows (MSVC или GNU)
-    cargo build --release --target x86_64-pc-windows-gnu   # кросс-сборка с Linux (нужен mingw-w64)
+## Try it
+1. Download `sysmon.exe` from the latest [release](https://github.com/SlaRk152/SysMon/releases). It is a single file, nothing to install.
+2. Windows may show a SmartScreen warning because the program is not signed. Choose "More info", then "Run anyway".
+3. Run it as administrator. Without that it still works, but some sensors and the network traffic of each process are missing.
+4. On Acer Predator and Nitro laptops the CPU temperature and fans need no driver. On other computers, and for the
+   temperature of each core, install the free [PawnIO](https://pawnio.eu) driver, which LibreHardwareMonitor and FanControl also use.
+   SysMon can also read the sensors of a running LibreHardwareMonitor or HWiNFO (with shared memory turned on).
 
-## Источники данных
-- sysinfo: CPU, память, диски, сеть, процессы, GPU (любой вендор), ACPI-температуры
-- NVML: NVIDIA (температура, мощность, частоты, вентилятор, encoder/decoder)
-- LibreHardwareMonitor / OpenHardwareMonitor через WMI: все датчики платы, CPU, SSD
-- HWiNFO shared memory
-- Acer Predator и Nitro: WMI-класс AcerGamingFunction (температура CPU, вентиляторы), только чтение
-- Счётчики производительности Windows: частота CPU, занятость дисков
-- Батарея: GetSystemPowerStatus + IOCTL
-- Сеть по процессам: GetExtendedTcpTable/GetExtendedUdpTable (подключения с PID), ETW Microsoft-Windows-Kernel-Network (трафик по процессам, нужны права администратора)
+CSV exports and recordings are saved to `Documents\SysMon`.
 
-## Что нового в 0.9.1
-- У системных процессов в столбце User стоит SYSTEM, а не имя компьютера
+## Keys in the btop view
 
-## Что нового в 0.9.0
-- Вид btop теперь выглядит как сам btop: рамки с подписями, зеркальный график процессора, ядра в своей рамке, память, диски, сеть, видеокарта и процессы. Цвета тоже его, в меню можно взять цвета темы SysMon
-- Управление с клавиатуры, как в btop: 1–5 блоки, стрелки и Enter процесс, T закрыть, K убить, F фильтр, E дерево, H все клавиши
-- Ноутбуки Acer Predator и Nitro: температура процессора и обороты вентиляторов без драйвера, от самой прошивки. Нужен запуск от администратора
-- Новые показатели: потоки процессов, кэш и пустая память, занятость дисков, настоящая частота процессора, температура каждого ядра (нужен PawnIO)
+| Key | Action |
+| --- | --- |
+| `1` `2` `3` `4` `5` | show or hide cpu, mem, net, proc, gpu |
+| `P` | next layout: full, stat, proc |
+| `Esc` or `M` | menu |
+| `+` `-` | update less or more often |
+| `Space` | pause |
+| `↑` `↓` `Enter` | choose a process, show its details |
+| `T` `K` | ask the program to close, kill it |
+| `F` `Delete` | filter, clear the filter |
+| `←` `→` `R` `E` `C` | sort column, reverse, tree, percent of one core |
+| `D` `I` `S` `G` | disks, disk graphs, swap as a disk, memory graphs |
+| `B` `N` `A` `Y` `Z` | previous or next network adapter, auto scale, shared scale, reset the counter |
+| `H` | all keys |
+| `Ctrl+B` | switch between the btop view and the classic view |
 
-## Что нового в 0.8.0
-- Новый плотный вид вместо вида btop, теперь он открывается первым: без рамок, графики из точек с одним градиентом, крупные числа, подписи по-русски. Вернуться к меню и разделам: Ctrl+B или «Настройки → Обычный вид»
-- Каждое ядро со своим графиком; у гибридных процессоров отдельно производительные (P) и энергоэффективные (E)
-- Кнопка «Пауза» (или пробел): показания замирают, чтобы их рассмотреть, сбор и уведомления идут дальше
-- Процессы: столбец «Диск», у самого тяжёлого процесса выделена строка, кнопки «Подробно» и «Завершить» для выбранного
-- Наведите мышку на блок, чтобы увидеть остальное: частоты, вентилятор, адреса, свободное место
-- Новая тема «Сумерки», она стоит по умолчанию. Если вы выбирали тему сами, она останется
+## What differs from btop
+- Windows has no load average, so that number is an estimate based on the processor queue.
+- There is no interrupt signal. `T` asks the program's windows to close, `K` ends the process at once.
+- CPU power and the temperature of each core need the PawnIO driver.
 
-## Что нового в 0.7.2
-- У SysMon появился свой значок: на ярлыке, в Проводнике, на панели задач и в Alt+Tab (раньше был пустой значок Windows)
+## Build
+    cargo build --release                                  # on Windows, MSVC or GNU
+    cargo build --release --target x86_64-pc-windows-gnu   # from Linux, needs mingw-w64
 
-## Что нового в 0.7.1
-- Исправлено: после выключения и включения оверлей не возвращался в свой угол, а с каждым разом сдвигался к центру экрана
+## Where the numbers come from
+- sysinfo: CPU, memory, disks, network, processes, GPUs of any vendor, ACPI temperatures
+- NVML: NVIDIA temperature, power, clocks, fan, encoder and decoder
+- ADLX and IGCL: AMD and Intel GPUs
+- PawnIO: CPU temperature and power, motherboard fans and voltages
+- Acer Predator and Nitro firmware over WMI (`AcerGamingFunction`, read only): CPU temperature and fans
+- Windows performance counters: real CPU frequency, disk busy time
+- LibreHardwareMonitor or OpenHardwareMonitor over WMI, HWiNFO shared memory
+- Battery: GetSystemPowerStatus and IOCTL
+- Network of each process: GetExtendedTcpTable and GetExtendedUdpTable for connections, ETW Microsoft-Windows-Kernel-Network for traffic (administrator only)
 
-## Что нового в 0.7.0
-- Вид btop: всё на одном экране — большой график CPU с температурой, мини-графики каждого ядра, память, диски, сеть зеркальным графиком, видеокарта и список процессов. Кнопка «📊 Вид btop» вверху окна, «Настройки → Вид окна» или Ctrl+B. Блоки можно включать и выключать, графики — из ячеек, как в терминале, или сплошные
-- Крестик сворачивает SysMon в трей: окно прячется, оверлей и уведомления продолжают работать. Выйти — «Выход» в меню значка. Отключается в «Настройки → Запуск и трей»
-- Новое окно настроек: разделы слева, переключатели вместо галочек, пояснения к каждому пункту, карточки выбора вида окна
-- Окно оверлея разложено по блокам: оверлей, профили, внешний вид, показатели
+## Code
+- `src/model.rs`: one snapshot of the system and the list of metrics
+- `src/collector.rs`: background collection, history, commands
+- `src/sources/`: the sources, each one implements the `Source` trait
+- `src/ui/`: the window, `btop.rs` is the btop view, `term.rs` draws its frames and dot graphs
 
-## Что нового в 0.6.0
-- Запуск без запроса UAC: «Настройки → Запуск и автозагрузка → Запускать без запроса UAC». SysMon создаёт задачу Планировщика с наивысшими правами и обновляет ярлык на рабочем столе; права администратора Windows спросит один раз, при настройке
-- Кнопка «Добавить в автозагрузку» с выбором, что открывать при входе в Windows: всё приложение или только оверлей (окно ждёт в трее)
-- Ключ командной строки `--overlay`: старт только с оверлеем
+What changed in each version: [CHANGELOG.md](CHANGELOG.md).
 
-### Темы оформления
-- 27 цветных тем: Catppuccin (Mocha, Macchiato, Frappé, Latte), Tokyo Night, Dracula, Nord, One Dark, Rosé Pine и Rosé Pine Dawn, Kanagawa, Everforest, Gruvbox, Solarized (тёмная и светлая), Monokai Pro, Ayu Mirage, GitHub (тёмная и светлая), Synthwave '84, Киберпанк, Сакура, Океан, Полночь, Матрица, Fluent
-- У каждой темы свои цвета графиков и состояний (норма, предупреждение, критично), всё в одной гамме
-- Галерея с живыми превью: кнопка «🎨 Тема» вверху окна или «Настройки → Оформление»
-- Свой акцентный цвет поверх любой темы
-- Мягкий градиент фона, тени карточек, кнопки и меню в цвете акцента
+## License
+GPL-3.0-or-later, see [LICENSE](LICENSE).
 
-## Что нового в 0.5.1
-- Масштабирование обоев: «Авто», «Заполнить», «Целиком», «Растянуть», «Как есть». Вертикальное фото в широком окне по умолчанию видно целиком, по краям — оно же размытое
-- Превью окна в «Обои и стекло»: тяните мышкой, чтобы сдвинуть кадр, Ctrl+колесо — масштаб. Кадр запоминается для каждой картинки
-- Подсказка о чёткости: SysMon показывает разрешение фото и предупреждает, если оно растянуто и будет мыльным
-- Текст читается на любом фото: затемнение или осветление подстраивается под яркость картинки
-- В свойствах sysmon.exe снова видна версия (сборка MSVC)
-
-## Что нового в 0.5.0
-- Тема «Своё фото»: любая картинка на фоне окна (кнопка «Выбрать фото» в настройках или просто перетащите файл в окно)
-- Цвета подбираются по фото: акцент, графики, кнопки; светлая или тёмная подложка — по яркости фото
-- Стекло карточек на выбор: Liquid glass (прозрачное, с преломлением у краёв и бликами), матовое или без стекла
-- Галерея обоев: добавьте несколько картинок (или перетащите их в окно) и листайте кнопками ◀ ▶ вверху
-- Кнопка «🖼 Обои и стекло» в меню слева
-- Картинки из папки `wallpapers` рядом с `sysmon.exe` сами появляются в галерее
-- Кнопки в каждой карточке берут цвет с участка фото рядом с ними
-- Настройки: яркость фото, плотность карточек, положение кадра, фото целиком без обрезки
-
-## Что нового в 0.4.2
-- Программа теперь называется SysMon (раньше «СисМон»): заголовок окна, трей, уведомления и оверлей
-
-## Что нового в 0.4.1
-- Исправлено число потоков (было 0), добавлено число дескрипторов
-- «Датчики»: карточки по устройствам, ровные колонки, мин/макс за время работы
-- «Батарея» и «Система» в стиле остальных разделов, здоровье батареи
-- Значок «Без прав администратора» вверху: подсказывает, что не видно, и перезапускает с правами
-- Таблицы процессов и журнала приложений растянуты на всю ширину, у недоступных процессов «—» вместо 0 B
-- Колонки в «Автозагрузке» и других таблицах больше не сбиваются друг о друга
-- Окна настроек больше не открываются свёрнутыми; понятные имена для показателей без данных
-
-## Что нового в 0.4
-- Вентиляторы, напряжения и температуры материнской платы напрямую через Super I/O (Nuvoton, ITE) по драйверу PawnIO, без LibreHardwareMonitor (нужен запуск от администратора)
-- AMD (ADLX) и Intel (IGCL) видеокарты: температура, мощность, частоты, вентилятор
-- Раздел «Уведомления»: правила по любому показателю (выше/ниже порога, сколько секунд держится, пауза между повторами), всплывающие уведомления в приложении и в Windows
-- Раскладка «Обзора»: кнопка «✏ Раскладка», карточки перетаскиваются мышью, добавляются и убираются, число колонок на выбор
-- Профили оверлея: готовые (Игровой, Минимум, Температуры, Сеть и диски) и свои, сохраняются одной кнопкой
-
-## Что нового в 0.3
-- Раздел «Подключения» (TCP/UDP, IPv4/IPv6, как TCPView): фильтры, группировка по процессам, переход к процессу, самые активные в сети процессы
-- Колонки «Сеть» (трафик процесса, ETW) и «Подключения» в таблице процессов
-- Новый интерфейс в стиле Windows 11 (Fluent): карточки, кольцевые индикаторы, плавные графики с градиентом и подсказкой значения при наведении, боковая навигация с иконками и мини-графиками, шрифт Segoe UI
-- Температура и мощность CPU через драйвер PawnIO (Intel и AMD, нужен запуск от администратора)
-
-## Что нового в 0.2
-- Вкладки «Службы», «Автозагрузка», «Пользователи», «Журнал приложений»
-- Окно «Подробности процесса» (двойной клик или правый клик по процессу)
-- Горячие клавиши (Ctrl+Shift+O оверлей, L сквозной режим, K угол, M показать окно) и значок в трее
-- Температура GPU любого вендора через D3DKMT, SMART дисков (NVMe/SATA)
-- Темы: Тёмная, Светлая, Полночь, Nord, Gruvbox, Dracula, Матрица
-- Экспорт в CSV и непрерывная запись показателей (Документы\SysMon)
-- Исправлена бесконечная перерисовка при включённом оверлее
-
-## Структура
-- src/model.rs — снимок системы и каталог показателей (`Snapshot::metrics`)
-- src/collector.rs — фоновый сбор, история, команды (kill, приоритет)
-- src/sources/ — источники (трейт `Source`)
-- src/ui/ — окно, разделы, таблица процессов, оверлей
-
-## Лицензия
-Шрифт JetBrains Mono (латиница и кириллица) встроен по лицензии OFL 1.1, текст в res/fonts/OFL.txt.
-
-GPL-3.0-or-later (файл LICENSE). Модули PawnIO в res/pawnio: LGPL-2.1-or-later, код Super I/O перенесён из LibreHardwareMonitor: MPL-2.0 (подробности в res/pawnio/NOTICE.txt).
+The JetBrains Mono font is built in under OFL 1.1, see `res/fonts/OFL.txt`. The PawnIO modules in `res/pawnio` are
+LGPL-2.1-or-later. The Super I/O code comes from LibreHardwareMonitor under MPL-2.0. Details are in `res/pawnio/NOTICE.txt`.
