@@ -196,8 +196,7 @@ impl Source for SysSource {
                     cmd: p.cmd().iter().map(|s| s.to_string_lossy()).collect::<Vec<_>>().join(" "),
                     user: p
                         .user_id()
-                        .and_then(|u| self.users.get_user_by_id(u))
-                        .map(|u| u.name().to_string())
+                        .map(|u| service_user(&u.to_string()).map(str::to_string).or_else(|| Some(self.users.get_user_by_id(u)?.name().to_string())).unwrap_or_default())
                         .unwrap_or_default(),
                     status: p.status().to_string(),
                     #[cfg(windows)]
@@ -277,6 +276,16 @@ impl Source for SysSource {
             Command::SetPriority(pid, pr) => Some(set_priority(*pid, *pr)),
             _ => None,
         }
+    }
+}
+
+/// Служебные учётные записи Windows: у них вместо имени числится сам компьютер.
+fn service_user(sid: &str) -> Option<&'static str> {
+    match sid {
+        "S-1-5-18" => Some("SYSTEM"),
+        "S-1-5-19" => Some("LOCAL"),
+        "S-1-5-20" => Some("NETWORK"),
+        _ => None,
     }
 }
 
@@ -381,5 +390,7 @@ mod tests {
         assert!(threads > 0);
         assert!(cached < 1 << 50);
         assert_eq!(close_windows(u32::MAX), 0);
+        assert_eq!(service_user("S-1-5-18"), Some("SYSTEM"));
+        assert_eq!(service_user("S-1-5-21-1-2-3-1001"), None);
     }
 }
