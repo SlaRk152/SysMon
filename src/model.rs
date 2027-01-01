@@ -86,6 +86,9 @@ pub struct CpuInfo {
     pub package_temp: Option<f32>,
     /// Потребление пакета CPU (Вт)
     pub package_power: Option<f32>,
+    /// Температура по логическим ядрам; пусто, если ядра по отдельности не видны
+    pub core_temps: Vec<Option<f32>>,
+    pub fan_rpm: Option<u32>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -93,8 +96,16 @@ pub struct MemInfo {
     pub total: u64,
     pub used: u64,
     pub available: u64,
+    /// Файлы, которые система держит в памяти про запас
+    pub cached: u64,
     pub swap_total: u64,
     pub swap_used: u64,
+}
+
+impl MemInfo {
+    pub fn free(&self) -> u64 {
+        self.available.saturating_sub(self.cached)
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -110,6 +121,8 @@ pub struct DiskInfo {
     pub read_bps: f64,
     pub write_bps: f64,
     pub temp: Option<f32>,
+    /// Доля времени, когда диск занят, 0..100
+    pub busy: Option<f32>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -133,6 +146,7 @@ pub struct ProcInfo {
     pub cmd: String,
     pub user: String,
     pub status: String,
+    pub threads: u32,
     /// Загрузка CPU, нормированная на все ядра (0..100, как в диспетчере задач)
     pub cpu: f32,
     pub mem: u64,
@@ -367,6 +381,11 @@ impl Snapshot {
         for (i, c) in self.cpu.per_core.iter().enumerate() {
             push(format!("cpu.core{i}"), "CPU ядра", format!("Ядро {i}"), *c as f64, Unit::Percent, Some(100.0));
         }
+        for (i, t) in self.cpu.core_temps.iter().enumerate() {
+            if let Some(t) = t {
+                push(format!("cpu.core{i}.temp"), "CPU ядра", format!("Ядро {i} температура"), *t as f64, Unit::Celsius, Some(110.0));
+            }
+        }
 
         // Память
         let mem = &self.memory;
@@ -374,6 +393,8 @@ impl Snapshot {
             push("mem.pct".into(), "Память", "RAM %".into(), mem.used as f64 * 100.0 / mem.total as f64, Unit::Percent, Some(100.0));
             push("mem.used".into(), "Память", "RAM занято".into(), mem.used as f64, Unit::Bytes, Some(mem.total as f64));
             push("mem.avail".into(), "Память", "RAM свободно".into(), mem.available as f64, Unit::Bytes, Some(mem.total as f64));
+            push("mem.cached".into(), "Память", "RAM кэш".into(), mem.cached as f64, Unit::Bytes, Some(mem.total as f64));
+            push("mem.free".into(), "Память", "RAM пусто".into(), mem.free() as f64, Unit::Bytes, Some(mem.total as f64));
         }
         if mem.swap_total > 0 {
             push("swap.pct".into(), "Память", "Подкачка %".into(), mem.swap_used as f64 * 100.0 / mem.swap_total as f64, Unit::Percent, Some(100.0));
@@ -412,6 +433,7 @@ impl Snapshot {
             if d.total > 0 {
                 push(format!("disk.{key}.used_pct"), "Диски", format!("{key} заполнен"), (d.total - d.available) as f64 * 100.0 / d.total as f64, Unit::Percent, Some(100.0));
             }
+            if let Some(v) = d.busy { push(format!("disk.{key}.busy"), "Диски", format!("{key} занят"), v as f64, Unit::Percent, Some(100.0)); }
             if let Some(t) = d.temp { push(format!("disk.{key}.temp"), "Диски", format!("{key} температура"), t as f64, Unit::Celsius, Some(80.0)); }
         }
         let (r, w) = self.disks.iter().fold((0.0, 0.0), |a, d| (a.0 + d.read_bps, a.1 + d.write_bps));

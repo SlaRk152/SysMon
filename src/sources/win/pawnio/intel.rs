@@ -77,6 +77,13 @@ impl Intel {
                     if calc::plausible_temp(t) {
                         out.temp(format!("core{}_temp", i + 1), self.labels[i].clone(), t);
                         core_temps.push(t);
+                        for bit in (0..64).filter(|b| c.mask >> b & 1 == 1) {
+                            let cpu = c.group as usize * 64 + bit;
+                            if out.core_temps.len() <= cpu {
+                                out.core_temps.resize(cpu + 1, None);
+                            }
+                            out.core_temps[cpu] = Some(t);
+                        }
                     }
                 }
             }

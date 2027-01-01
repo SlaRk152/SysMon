@@ -4,6 +4,7 @@
 
 use super::Source;
 
+pub mod acer;
 pub mod battery;
 pub mod d3dkmt;
 pub mod hwinfo;
@@ -14,8 +15,9 @@ pub mod igcl;
 pub mod vendor_gpu;
 pub mod nvml;
 pub mod pawnio;
+pub mod perf;
 pub mod smart;
 
 pub fn all() -> Vec<Box<dyn Source>> {
-    vec![nvml::create(), d3dkmt::create(), adlx::create(), igcl::create(), pawnio::create(), pawnio::superio::create(), lhm::create(), hwinfo::create(), battery::create(), smart::create(), netproc::create()]
+    vec![nvml::create(), d3dkmt::create(), adlx::create(), igcl::create(), perf::create(), pawnio::create(), pawnio::superio::create(), acer::create(), lhm::create(), hwinfo::create(), battery::create(), smart::create(), netproc::create()]
 }

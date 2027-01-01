@@ -14,6 +14,8 @@ use std::time::{Duration, Instant};
 pub enum Command {
     SetInterval(Duration),
     Kill(u32),
+    /// Попросить окна процесса закрыться
+    Close(u32),
     SetPriority(u32, Priority),
     RefreshNow,
     ResetAppHistory,

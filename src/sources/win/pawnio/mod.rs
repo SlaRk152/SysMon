@@ -81,6 +81,8 @@ pub(crate) struct Out {
     /// Если нет датчика пакета — максимум по ядрам/CCD.
     pub fallback_temp: Option<f32>,
     pub package_power: Option<f32>,
+    /// Температура по логическим процессорам
+    pub core_temps: Vec<Option<f32>>,
     /// Шина PCI была занята другой программой — пропуск тика не считается ошибкой.
     pub busy: bool,
 }
@@ -210,6 +212,7 @@ impl Source for PawnIoSource {
         if let Some(t) = out.package_temp.or(out.fallback_temp) {
             snap.cpu.package_temp = Some(t);
         }
+        snap.cpu.core_temps = out.core_temps;
         if let Some(p) = out.package_power {
             snap.cpu.package_power = Some(p);
         }

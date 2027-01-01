@@ -105,11 +105,15 @@ impl Source for SysSource {
         si.process_count = self.sys.processes().len();
         si.thread_count = self.sys.processes().values().filter_map(|p| p.tasks().map(|t| t.len())).sum();
         #[cfg(windows)]
-        if let Some((threads, handles)) = win_perf_counts() {
+        let perf = win_perf_counts();
+        #[cfg(windows)]
+        if let Some((threads, handles, _)) = perf {
             si.thread_count = threads;
             si.handle_count = handles;
         }
-        si.load_avg = System::load_average().ok().filter(|l| l.one > 0.0).map(|l| [l.one, l.five, l.fifteen]);
+        #[cfg(windows)]
+        let threads = win_threads();
+        si.load_avg = System::load_average().ok().filter(|l| cfg!(windows) || l.one > 0.0).map(|l| [l.one, l.five, l.fifteen]);
         snap.system = si;
 
         // CPU
@@ -124,6 +128,10 @@ impl Source for SysSource {
             total: self.sys.total_memory(),
             used: self.sys.used_memory(),
             available: self.sys.available_memory(),
+            #[cfg(windows)]
+            cached: perf.map_or(0, |p| p.2).min(self.sys.available_memory()),
+            #[cfg(not(windows))]
+            cached: self.sys.available_memory().saturating_sub(self.sys.free_memory()),
             swap_total: self.sys.total_swap(),
             swap_used: self.sys.used_swap(),
         };
@@ -149,6 +157,7 @@ impl Source for SysSource {
                     read_bps: u.read_bytes as f64 / dt,
                     write_bps: u.written_bytes as f64 / dt,
                     temp: None,
+                    busy: None,
                 }
             })
             .collect();
@@ -191,6 +200,10 @@ impl Source for SysSource {
                         .map(|u| u.name().to_string())
                         .unwrap_or_default(),
                     status: p.status().to_string(),
+                    #[cfg(windows)]
+                    threads: threads.get(&p.pid().as_u32()).copied().unwrap_or(0),
+                    #[cfg(not(windows))]
+                    threads: std::fs::read_dir(format!("/proc/{}/task", p.pid())).map_or(0, |d| d.count() as u32),
                     cpu: p.cpu_usage() / ncpu,
                     mem: p.memory(),
                     virt_mem: p.virtual_memory(),
@@ -253,6 +266,14 @@ impl Source for SysSource {
                     format!("Не удалось завершить {name} ({pid}). Возможно, нужны права администратора")
                 })
             }
+            Command::Close(pid) => {
+                let name = self.sys.process(Pid::from_u32(*pid))?.name().to_string_lossy().into_owned();
+                Some(if close_windows(*pid) > 0 {
+                    format!("{name} ({pid}): окну отправлена просьба закрыться")
+                } else {
+                    format!("У {name} ({pid}) нет окон, поможет только kill")
+                })
+            }
             Command::SetPriority(pid, pr) => Some(set_priority(*pid, *pr)),
             _ => None,
         }
@@ -293,9 +314,72 @@ fn set_priority(pid: u32, pr: Priority) -> String {
 
 /// Число потоков и дескрипторов во всей системе (sysinfo на Windows потоки не отдаёт).
 #[cfg(windows)]
-fn win_perf_counts() -> Option<(usize, usize)> {
+fn win_perf_counts() -> Option<(usize, usize, u64)> {
     use windows::Win32::System::ProcessStatus::{GetPerformanceInfo, PERFORMANCE_INFORMATION};
     let mut pi = PERFORMANCE_INFORMATION { cb: std::mem::size_of::<PERFORMANCE_INFORMATION>() as u32, ..Default::default() };
     unsafe { GetPerformanceInfo(&mut pi, pi.cb) }.ok()?;
-    Some((pi.ThreadCount as usize, pi.HandleCount as usize))
+    Some((pi.ThreadCount as usize, pi.HandleCount as usize, pi.SystemCache as u64 * pi.PageSize as u64))
+}
+
+/// Число потоков у каждого процесса.
+#[cfg(windows)]
+fn win_threads() -> std::collections::HashMap<u32, u32> {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Diagnostics::ToolHelp::*;
+    let mut out = std::collections::HashMap::new();
+    unsafe {
+        let Ok(h) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return out };
+        let mut e = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut ok = Process32FirstW(h, &mut e).is_ok();
+        while ok {
+            out.insert(e.th32ProcessID, e.cntThreads);
+            ok = Process32NextW(h, &mut e).is_ok();
+        }
+        let _ = CloseHandle(h);
+    }
+    out
+}
+
+/// Вежливое завершение: просим окна программы закрыться, как по крестику.
+#[cfg(windows)]
+fn close_windows(pid: u32) -> usize {
+    use windows::core::BOOL;
+    use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    unsafe extern "system" fn each(w: HWND, p: LPARAM) -> BOOL {
+        let st = unsafe { &mut *(p.0 as *mut (u32, usize)) };
+        let mut owner = 0u32;
+        unsafe {
+            GetWindowThreadProcessId(w, Some(&mut owner));
+            if owner == st.0 && IsWindowVisible(w).as_bool() && PostMessageW(Some(w), WM_CLOSE, WPARAM(0), LPARAM(0)).is_ok() {
+                st.1 += 1;
+            }
+        }
+        BOOL(1)
+    }
+    let mut st = (pid, 0usize);
+    unsafe {
+        let _ = EnumWindows(Some(each), LPARAM(&mut st as *mut _ as isize));
+    }
+    st.1
+}
+
+#[cfg(not(windows))]
+fn close_windows(_pid: u32) -> usize {
+    0
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_numbers() {
+        let t = win_threads();
+        assert!(t.get(&std::process::id()).is_some_and(|n| *n >= 1));
+        let (threads, _, cached) = win_perf_counts().unwrap();
+        assert!(threads > 0);
+        assert!(cached < 1 << 50);
+        assert_eq!(close_windows(u32::MAX), 0);
+    }
 }

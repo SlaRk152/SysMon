@@ -188,13 +188,44 @@ pub struct BtopSettings {
     pub net: bool,
     pub gpu: bool,
     pub procs: bool,
-    /// Графики из точек-ячеек (как в терминале) или сплошные
-    pub cells: bool,
+    /// Размер букв в точках
+    pub font: f32,
+    /// Цвета темы SysMon вместо цветов btop
+    pub theme_colors: bool,
+    pub mem_graph: bool,
+    /// Чтение и запись дисков большими графиками
+    pub io: bool,
+    pub swap_disk: bool,
+    pub net_auto: bool,
+    pub net_sync: bool,
+    pub per_core: bool,
+    pub reverse: bool,
+    pub tree: bool,
+    /// Номер столбца сортировки процессов
+    pub sort: usize,
 }
 
 impl Default for BtopSettings {
     fn default() -> Self {
-        Self { cpu: true, mem: true, disks: true, net: true, gpu: true, procs: true, cells: true }
+        Self {
+            cpu: true,
+            mem: true,
+            disks: true,
+            net: true,
+            gpu: true,
+            procs: true,
+            font: 14.0,
+            theme_colors: false,
+            mem_graph: false,
+            io: false,
+            swap_disk: false,
+            net_auto: true,
+            net_sync: false,
+            per_core: false,
+            reverse: false,
+            tree: false,
+            sort: 7,
+        }
     }
 }
 
@@ -386,6 +417,7 @@ impl Settings {
         }
         self.refresh_ms = self.refresh_ms.clamp(200, 10_000);
         self.ui_scale = self.ui_scale.clamp(0.6, 2.5);
+        self.btop.font = self.btop.font.clamp(10.0, 22.0);
         self.photo.add(&self.photo.path.clone());
     }
 }
